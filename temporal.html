@@ -1,0 +1,867 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>BE & Trailing Temporal Simulator</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: terminal workspace. Parameter rail left, time-series chart centre, position summary + levels + event log right. */
+:root{
+  --bg:#eef1f4; --surface:#ffffff; --surface-2:#f5f7f9; --fg:#15202b; --fg-2:#4a5a6a; --muted:#7c8a98; --line:#d9e0e7; --line-2:#e7ecf1;
+  --accent:#1f6feb; --stop:#d93a3a; --stop-soft:rgba(217,58,58,.08); --target:#15a35a; --target-soft:rgba(21,163,90,.09);
+  --be:#d78a12; --ts:#3f7ff2; --price:#8646c9; --part:#0b8f9c; --up:#15a35a; --down:#d93a3a;
+  --shadow:0 1px 2px rgba(21,32,43,.06),0 8px 24px rgba(21,32,43,.06);
+  --font-display:"Manrope",system-ui,sans-serif; --font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#0e1319; --surface:#151b23; --surface-2:#1b232d; --fg:#e6edf3; --fg-2:#aab6c2; --muted:#7d8a97; --line:#2a3440; --line-2:#222b35;
+  --accent:#4b8ff5; --stop:#f0575a; --stop-soft:rgba(240,87,90,.12); --target:#2fc274; --target-soft:rgba(47,194,116,.12);
+  --be:#f2a93b; --ts:#6aa1ff; --price:#b784ec; --part:#3ccad6; --up:#2fc274; --down:#f0575a;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.35); color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#0e1319; --surface:#151b23; --surface-2:#1b232d; --fg:#e6edf3; --fg-2:#aab6c2; --muted:#7d8a97; --line:#2a3440; --line-2:#222b35;
+  --accent:#4b8ff5; --stop:#f0575a; --stop-soft:rgba(240,87,90,.12); --target:#2fc274; --target-soft:rgba(47,194,116,.12);
+  --be:#f2a93b; --ts:#6aa1ff; --price:#b784ec; --part:#3ccad6; --up:#2fc274; --down:#f0575a;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.35); color-scheme:dark }
+
+*{box-sizing:border-box}
+html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font-family:var(--font-display);font-size:13.5px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.app{max-width:1440px;margin:0 auto;padding-block:16px 32px;padding-inline:16px;display:flex;flex-direction:column;gap:14px}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:10px 16px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
+.brand{display:flex;align-items:center;gap:10px;margin-right:auto}
+.brand .mark{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),var(--price));display:grid;place-items:center}
+.brand .mark svg{width:18px;height:18px}
+.brand h1{font-size:15px;font-weight:800;margin:0;letter-spacing:-.01em}
+.brand p{margin:0;font-size:11.5px;color:var(--muted)}
+.chip{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11.5px;color:var(--fg-2);background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:4px 10px;white-space:nowrap}
+.chip b{color:var(--fg);font-weight:600}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface-2)}
+.seg button{font:700 12px var(--font-display);padding:6px 14px;border:0;background:transparent;color:var(--muted);cursor:pointer;letter-spacing:.02em}
+.seg button[aria-pressed="true"].long{background:var(--target);color:#fff}
+.seg button[aria-pressed="true"].short{background:var(--stop);color:#fff}
+.seg button[aria-pressed="true"].lang{background:var(--accent);color:#fff}
+.theme{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;background:var(--surface-2);padding:4px 6px 4px 10px;cursor:pointer;color:var(--muted);font:700 11px var(--font-display);letter-spacing:.06em;text-transform:uppercase}
+.theme:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.theme svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.theme .knob{width:30px;height:18px;border-radius:999px;background:var(--line);position:relative;transition:background .15s}
+.theme .knob::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:left .15s}
+.theme[aria-checked="true"] .knob{background:var(--accent)}
+.theme[aria-checked="true"] .knob::after{left:14px}
+.theme .sun{display:inline}.theme .moon{display:none}
+.theme[aria-checked="true"] .sun{display:none}.theme[aria-checked="true"] .moon{display:inline}
+
+.ws{display:grid;grid-template-columns:272px minmax(0,1fr) 332px;gap:14px;align-items:start}
+@media(max-width:1180px){.ws{grid-template-columns:260px minmax(0,1fr)}.right{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}}
+@media(max-width:780px){.ws{grid-template-columns:1fr}.right{grid-template-columns:1fr}}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);min-width:0}
+.panel>header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line-2)}
+.panel>header h2{font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:0}
+.hint{font-size:11px;color:var(--muted)}
+.sec{padding:12px 14px;border-bottom:1px solid var(--line-2)}
+.sec:last-child{border-bottom:0}
+.sec h3{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:700;margin:0 0 10px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.f{display:flex;flex-direction:column;gap:4px;min-width:0}
+.f label{font-size:11px;font-weight:600;color:var(--fg-2)}
+.f label small{color:var(--muted);font-weight:500}
+.in{display:flex;align-items:center;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);overflow:hidden}
+.in:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
+.in input{width:100%;min-width:0;border:0;background:transparent;color:var(--fg);font:600 13.5px var(--font-mono);padding:7px 10px;outline:0;-moz-appearance:textfield}
+.in input::-webkit-outer-spin-button,.in input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.in span{font-family:var(--font-mono);font-size:11px;color:var(--muted);padding:0 9px 0 0;white-space:nowrap}
+.disabled .in{opacity:.45}
+.sw{position:relative;display:inline-block;width:36px;height:20px;flex:none}
+.sw input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}
+.sw i{position:absolute;inset:0;border-radius:999px;background:var(--line);transition:background .15s}
+.sw i::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:left .15s}
+.sw input:checked+i{background:var(--accent)}
+.sw input:checked+i::after{left:18px}
+.sw input:focus-visible+i{outline:2px solid var(--accent);outline-offset:2px}
+select{width:100%;font:600 12.5px var(--font-mono);color:var(--fg);background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:7px 9px}
+.derive{font-family:var(--font-mono);font-size:11.5px;color:var(--fg-2);line-height:1.6;background:var(--surface-2);border:1px dashed var(--line);border-radius:8px;padding:8px 10px;margin-top:10px}
+.derive b{color:var(--fg);font-weight:600}
+.err{color:var(--stop);font-size:12px;font-weight:600;padding:0 14px 10px}
+.err:empty{display:none}
+
+.chart{display:flex;flex-direction:column}
+.chart .tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 14px;border-bottom:1px solid var(--line-2)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;color:var(--muted);margin-right:auto}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:16px;border-top:2px solid;display:inline-block}
+.legend i.d{border-top-style:dashed}
+.chart svg{width:100%;height:auto;display:block;font-family:var(--font-mono);touch-action:none}
+body.plan .chart svg{cursor:ns-resize}
+.chart svg text{fill:var(--fg)}
+.chart svg .mut{fill:var(--muted)}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;padding:12px 14px;border-top:1px solid var(--line-2)}
+.ctl .clock{font:700 14px var(--font-mono);color:var(--price);min-width:64px;font-variant-numeric:tabular-nums}
+.ctl .spd{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--fg-2);margin-left:auto}
+.ctl .spd input{width:90px;accent-color:var(--accent)}
+.btn{font:700 12.5px var(--font-display);padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--fg);cursor:pointer;letter-spacing:.02em;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{filter:brightness(.97)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn:disabled{opacity:.45;cursor:default}
+.foot{font-size:11.5px;color:var(--muted);padding:0 14px 12px}
+
+.right{display:flex;flex-direction:column;gap:14px}
+.pos .state{display:inline-flex;align-items:center;gap:7px;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;padding:4px 10px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line)}
+.pos .state::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.pos.open .state{color:var(--ts)} .pos.open .state::before{background:var(--ts)}
+.pos.target .state{color:var(--target)} .pos.target .state::before{background:var(--target)}
+.pos.stopped .state{color:var(--stop)} .pos.stopped .state::before{background:var(--stop)}
+.pos .big{font:800 26px/1.1 var(--font-mono);margin:10px 0 2px;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.pos .big small{font:600 13px var(--font-mono);color:var(--muted);margin-left:6px}
+.pos .sub{color:var(--fg-2);font-size:12.5px}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line-2);border-top:1px solid var(--line-2);border-radius:0 0 12px 12px;overflow:hidden}
+.tile{background:var(--surface);padding:10px 14px}
+.tile .k{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.tile .v{font:700 15px var(--font-mono);margin-top:3px;font-variant-numeric:tabular-nums}
+.tile .v small{font-size:11px;color:var(--muted);font-weight:500;margin-left:4px}
+.lv{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+.lv th{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);text-align:right;padding:8px 10px;border-bottom:1px solid var(--line-2)}
+.lv th:first-child,.lv td:first-child{text-align:left}
+.lv td{padding:7px 10px;text-align:right;font-family:var(--font-mono);border-bottom:1px solid var(--line-2);color:var(--fg-2)}
+.lv td:first-child{font-family:var(--font-display);font-weight:600;color:var(--fg)}
+.lv tr:last-child td{border-bottom:0}
+.lv tr.dim td{opacity:.5}
+.lv tr.act td{color:var(--fg);font-weight:700;background:var(--surface-2)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px}
+.log{list-style:none;margin:0;padding:6px 0;max-height:240px;overflow:auto;font-size:12px}
+.log li{display:flex;gap:10px;padding:5px 14px;border-bottom:1px solid var(--line-2)}
+.log li:last-child{border-bottom:0}
+.log .t{font-family:var(--font-mono);color:var(--muted);min-width:46px;font-variant-numeric:tabular-nums}
+.log .m{color:var(--fg-2)}
+.trade{padding:9px 14px;font:600 11.5px var(--font-mono);color:var(--fg-2);border-bottom:1px solid var(--line-2);font-variant-numeric:tabular-nums}
+.trade b{color:var(--fg)}
+.log .rr{color:var(--muted);white-space:nowrap;font-family:var(--font-mono);font-size:11px}
+.log .m b{color:var(--fg);font-weight:700}
+.log .empty{color:var(--muted);padding:10px 14px}
+.ref{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1px;background:var(--line-2);border-radius:0 0 12px 12px;overflow:hidden}
+.ref div{background:var(--surface);padding:12px 14px}
+.ref h4{margin:0 0 6px;font-size:10.5px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.ref p{margin:0;font-family:var(--font-mono);font-size:12px;line-height:1.7;color:var(--fg-2)}
+.seg button[aria-pressed="true"].mode{background:var(--fg);color:var(--bg)}
+.hidden{display:none!important}
+body.plan #secBE,body.plan #secTS,body.plan #secTime,body.plan .ctl,body.plan #pos,body.plan #logPanel,body.plan #footSim{display:none}
+body:not(.plan) #planPanel,body:not(.plan) #footPlan{display:none}
+#wrDlg{border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--fg);padding:0;width:min(720px,calc(100vw - 24px));max-height:calc(100vh - 24px);box-shadow:var(--shadow)}
+#wrDlg::backdrop{background:rgba(0,0,0,.55)}
+#wrDlg .wrhead{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line-2);position:sticky;top:0;background:var(--surface)}
+#wrDlg h2{margin:0;font:700 15px var(--font-display)}
+#wrDlg .wrlead{margin:12px 16px;font-size:12px;color:var(--fg-2);line-height:1.5}
+#wrBody{padding:0 16px}
+#wrBody svg{display:block;width:100%;height:auto}
+#wrBody .wrplan{margin:0 0 10px;font-size:12.5px}
+#wrBody .wrplan b{font-family:var(--font-mono)}
+.wrt{width:100%;border-collapse:collapse;font:600 12px var(--font-mono);margin-top:12px}
+.wrt th{font:700 10px var(--font-display);letter-spacing:.05em;text-transform:uppercase;color:var(--muted);padding:5px 6px;text-align:right}
+.wrt td{padding:6px;text-align:right;border-top:1px solid var(--line-2);white-space:nowrap}
+.wrt th:first-child,.wrt td:first-child{text-align:left}
+.wrt td.pos{color:var(--target)}.wrt td.neg{color:var(--stop)}.wrt td.zero{color:var(--muted)}
+.wrt tr.plan{background:var(--surface-2)}.wrt tr.plan td:first-child{font-weight:800}
+.wrt .grp{text-align:center;border-bottom:1px solid var(--line-2)}
+.wrscroll{overflow-x:auto}
+.poshead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.poshead .btn{padding:6px 12px;font-size:12px}
+.tile .v.rrv{font-size:13px}
+.saverow{display:flex;gap:8px;align-items:stretch}
+.saverow .in{flex:1 1 auto;min-width:0}
+.saverow .in input{font-family:inherit}
+.svmsg{margin:6px 0 0;font-size:11px;color:var(--muted);min-height:14px}
+.sv{display:flex;align-items:stretch;gap:6px;margin-top:6px}
+.sv button{font:inherit;color:var(--fg);background:var(--surface-2);border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.sv .svn{flex:1 1 auto;min-width:0;text-align:left;padding:7px 10px;display:flex;flex-direction:column;gap:2px}
+.sv .svn b{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sv .svn small{font:500 10.5px var(--font-mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sv .svn:hover,.sv .svn:focus-visible{border-color:var(--accent);outline:none}
+.sv .svx{flex:0 0 auto;padding:0 10px;color:var(--muted);font-size:12px}
+.sv .svx:hover,.sv .svx.sure{color:var(--stop);border-color:var(--stop)}
+.pcard{padding:12px 14px;border-top:1px solid var(--line-2)}
+.pcard h4{margin:0 0 8px;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.pcard .kv{display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:12.5px;align-items:baseline}
+.pcard .kv b{font-family:var(--font-mono);font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+.pcard p{margin:8px 0 0;font-size:12px;color:var(--fg-2)}
+.pcard .bad{color:var(--stop);font-weight:600;font-size:12px;margin-top:6px}
+.pcard .btn{margin-top:10px}
+.opt{width:100%;border-collapse:collapse;font:500 11.5px var(--font-mono);margin-top:6px;font-variant-numeric:tabular-nums}
+.opt th{text-align:right;color:var(--muted);font:700 9.5px var(--font-display);letter-spacing:.06em;text-transform:uppercase;padding:3px 4px}
+.opt td{text-align:right;padding:5px 4px;border-top:1px solid var(--line-2);white-space:nowrap}
+.opt th:first-child,.opt td:first-child{text-align:left}
+.opt tr[data-n]{cursor:pointer}
+.opt tr[data-n]:hover,.opt tr[data-n]:focus{background:var(--surface-2);outline:none}
+.opt tr.no{opacity:.5}
+.opt tr.best{background:var(--target-soft)}
+.opt tr.best td{font-weight:700}
+.opt em{font-style:normal;font:800 9px var(--font-display);color:var(--target);text-transform:uppercase;letter-spacing:.06em}
+.opt small{color:var(--muted);font-size:10px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+
+<div class="app">
+  <div class="top">
+    <div class="brand">
+      <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+      <div><h1>Break Even &amp; Trailing Stop Simulator · Temporal</h1><p>Time-based bars with currency limits</p></div>
+    </div>
+    <span class="chip">bar = <b id="chipTf">—</b></span>
+    <span class="chip">bar range ≈ <b id="chipVol">—</b></span>
+    <button type="button" class="theme" id="themeBtn" role="switch" aria-checked="false" aria-label="Dark mode">
+      <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <svg class="moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      <span class="tlabel" data-noi18n>Light</span><span class="knob"></span>
+    </button>
+    <div class="seg" role="group" aria-label="Mode" title="Simulator: play the price and watch the stop react. Planner: start from the stop you want and get the BE / TS values. Only one is active at a time.">
+      <button type="button" class="mode" id="modeSim" aria-pressed="true">SIMULATOR</button>
+      <button type="button" class="mode" id="modePlan" aria-pressed="false">PLANNER</button>
+    </div>
+    <div class="seg" role="group" aria-label="Language">
+      <button type="button" class="lang" id="langEn" aria-pressed="true">EN</button>
+      <button type="button" class="lang" id="langPt" aria-pressed="false">PT</button>
+    </div>
+    <div class="seg" role="group" aria-label="Direction">
+      <button type="button" class="long" id="segLong" aria-pressed="true">LONG</button>
+      <button type="button" class="short" id="segShort" aria-pressed="false">SHORT</button>
+    </div>
+  </div>
+
+  <div class="ws">
+    <aside class="panel">
+      <header><h2>Parameters</h2><span class="hint">edits restart the run</span></header>
+      <div class="sec" id="secTime">
+        <h3>Time &amp; market</h3>
+        <div class="grid2">
+          <div class="f"><label title="Minutes per bar. Each Step closes one bar of this size; bar volatility scales with the square root of the minutes.">Timeframe</label>
+            <select title="Minutes per bar. Each Step closes one bar of this size; bar volatility scales with the square root of the minutes." id="tf"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="5" selected>5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option></select></div>
+          <div class="f"><label title="Clock time of the first bar. Only used for the time labels on the x axis and in the event log.">Session start</label><div class="in"><input title="Clock time of the first bar. Only used for the time labels on the x axis and in the event log." type="time" id="start" value="09:30"></div></div>
+          <div class="f"><label title="Typical move of a 1-minute bar in dollars per contract. Bars on longer timeframes scale by the square root of their minutes.">1-min volatility <small>$</small></label><div class="in"><input title="Typical move of a 1-minute bar in dollars per contract. Bars on longer timeframes scale by the square root of their minutes." type="number" id="vol" value="12" min="0.5" step="0.5"><span>$</span></div></div>
+          <div class="f"><label title="Fixed dollar amount added to every bar close on top of the random move. Positive pushes price up, negative pushes it down, zero is unbiased.">Drift <small>$ / bar</small></label><div class="in"><input title="Fixed dollar amount added to every bar close on top of the random move. Positive pushes price up, negative pushes it down, zero is unbiased." type="number" id="drift" value="0" step="1"><span>$</span></div></div>
+          <div class="f"><label title="Number that selects the random price sequence. The same seed and timeframe always reproduce the same bars. New path picks a random seed.">Path seed</label><div class="in"><input title="Number that selects the random price sequence. The same seed and timeframe always reproduce the same bars. New path picks a random seed." type="number" id="seed" value="7" min="1" step="1"></div></div>
+          <div class="f"><label title="How many bars the session contains (10 to 200). Playback stops at the last bar if the trade is still open.">Bars in session</label><div class="in"><input title="How many bars the session contains (10 to 200). Playback stops at the last bar if the trade is still open." type="number" id="maxBars" value="60" min="10" max="200" step="10"></div></div>
+        </div>
+        <div class="derive" id="derive"></div>
+      </div>
+      <div class="sec">
+        <h3>OCO bracket</h3>
+        <div class="grid2">
+          <div class="f"><label title="Initial stop loss, in dollars per contract below entry. The red Stop line starts here and moves when BE or the trail arms.">Stop <small>$</small></label><div class="in"><input title="Initial stop loss, in dollars per contract below entry. The red Stop line starts here and moves when BE or the trail arms." type="number" id="stopD" value="250" min="1" step="5"><span>$</span></div></div>
+          <div class="f"><label title="Profit target, in dollars per contract above entry. The trade closes as a win when a bar reaches it.">Target <small>$</small></label><div class="in"><input title="Profit target, in dollars per contract above entry. The trade closes as a win when a bar reaches it." type="number" id="tgtD" value="250" min="1" step="5"><span>$</span></div></div>
+        </div>
+        <div class="f" style="margin-top:10px"><label title="Number of contracts. Stop, target, break even, trail and partial levels are dollars per contract; every P&L figure is multiplied by this.">Contracts</label><div class="in"><input title="Number of contracts. Stop, target, break even, trail and partial levels are dollars per contract; every P&L figure is multiplied by this." type="number" id="qty" value="1" min="1" step="1"></div></div>
+      </div>
+      <div class="sec" id="secBE">
+        <h3>Break even <label class="sw" title="Enable the break-even rule. When off, the BE lines are hidden and the stop never moves to break even."><input title="Enable the break-even rule. When off, the BE lines are hidden and the stop never moves to break even." type="checkbox" id="beOn"><i></i></label></h3>
+        <div class="grid2">
+          <div class="f"><label title="Profit in dollars that price must reach before the stop moves to break even.">Trigger <small>$</small></label><div class="in"><input title="Profit in dollars that price must reach before the stop moves to break even." type="number" id="beTrig" value="100" min="0" step="0.25"><span>$</span></div></div>
+          <div class="f"><label title="Dollars added to entry when the stop moves to break even, to cover costs. With the literal placement it is added to the trigger instead.">Offset <small>$</small></label><div class="in"><input title="Dollars added to entry when the stop moves to break even, to cover costs. With the literal placement it is added to the trigger instead." type="number" id="beOff" value="10" min="0" step="0.25"><span>$</span></div></div>
+        </div>
+        <div class="f" style="margin-top:10px"><label title="Where the stop goes when the BE trigger is reached: at Entry + Offset (true break even), or at Entry + Trigger + Offset as written in the original sketch.">Stop placement</label>
+          <select title="Where the stop goes when the BE trigger is reached: at Entry + Offset (true break even), or at Entry + Trigger + Offset as written in the original sketch." id="beMode" aria-label="Break-even stop placement">
+            <option value="entry" selected>Entry + Offset (true break even)</option>
+            <option value="literal">Entry + Trigger + Offset</option>
+          </select></div>
+      </div>
+      <div class="sec" id="secTS">
+        <h3>Trailing stop <label class="sw" title="Enable the trailing stop. When off, the trail lines are hidden and the stop never trails."><input title="Enable the trailing stop. When off, the trail lines are hidden and the stop never trails." type="checkbox" id="tsOn"><i></i></label></h3>
+        <div class="grid2">
+          <div class="f"><label title="Profit in dollars that price must reach before the trailing stop is placed at Trigger − Step.">Trigger <small>$</small></label><div class="in"><input title="Profit in dollars that price must reach before the trailing stop is placed at Trigger − Step." type="number" id="tsTrig" value="150" min="0" step="0.25"><span>$</span></div></div>
+          <div class="f"><label title="Distance in dollars between the best price reached and the trailing stop. The stop moves forward one Step each time price gains another Step.">Step <small>$</small></label><div class="in"><input title="Distance in dollars between the best price reached and the trailing stop. The stop moves forward one Step each time price gains another Step." type="number" id="tsStep" value="50" min="0.25" step="0.25"><span>$</span></div></div>
+        </div>
+      </div>
+      <div class="sec" id="secPart">
+        <h3>Partial exit <label class="sw" title="Enable a partial exit. When price reaches the partial trigger, the chosen share of the position is closed there and the rest keeps running under the stop, break even and trail."><input title="Enable a partial exit. When price reaches the partial trigger, the chosen share of the position is closed there and the rest keeps running under the stop, break even and trail." type="checkbox" id="partOn"><i></i></label></h3>
+        <div class="grid2">
+          <div class="f"><label title="Where the partial exit sits, as a percentage of the distance from entry to target. 33% counts as one third.">Trigger <small>% of target</small></label><div class="in"><select title="Where the partial exit sits, as a percentage of the distance from entry to target. 33% counts as one third." id="partTrig" aria-label="Partial exit trigger"><option value="25">25%</option><option value="33">33%</option><option value="50" selected>50%</option><option value="75">75%</option></select></div></div>
+          <div class="f"><label title="Share of the position closed at the partial trigger. 33% and 67% count as one third and two thirds. The result is rounded to a whole number of contracts, halves up, so 3 contracts at 50% closes 2.">Quantity <small>% of position</small></label><div class="in"><select title="Share of the position closed at the partial trigger. 33% and 67% count as one third and two thirds. The result is rounded to a whole number of contracts, halves up, so 3 contracts at 50% closes 2." id="partQty" aria-label="Partial exit quantity"><option value="25">25%</option><option value="33">33%</option><option value="50" selected>50%</option><option value="67">67%</option><option value="75">75%</option></select></div></div>
+          <p id="partNote" class="hidden" style="grid-column:1/-1;margin:0;font-size:11.5px;color:var(--muted)">Partial exit needs 2 or more contracts.</p>
+        </div>
+      </div>
+      <div class="err" id="err"></div>
+    </aside>
+
+    <section class="panel chart">
+      <div class="tools">
+        <div class="legend">
+          <span><i style="border-color:var(--stop)"></i>Stop</span>
+          <span><i style="border-color:var(--fg)"></i>Entry</span>
+          <span><i style="border-color:var(--target)"></i>Target</span>
+          <span><i class="d" style="border-color:var(--be)"></i>BE trigger</span>
+          <span><i class="d" style="border-color:var(--ts)"></i>Trail trigger</span>
+          <span><i class="d" style="border-color:var(--part)"></i>Partial</span>
+          <span><i style="border-color:var(--price)"></i>Close</span>
+        </div>
+        <span class="hint" id="barInfo"></span>
+      </div>
+      <svg id="chart" viewBox="0 0 820 560" role="img" aria-label="Price bars over time with stop, entry, target and ATM levels in dollars"></svg>
+      <div class="ctl">
+        <span class="clock" id="clock">09:30</span>
+        <button type="button" class="btn primary" id="play" data-noi18n>▶ Play</button>
+        <button type="button" class="btn" id="step">Step ›</button>
+        <button type="button" class="btn" id="back">‹ Back</button>
+        <button type="button" class="btn" id="reset">Reset</button>
+        <button type="button" class="btn" id="newPath">New path</button>
+        <label class="spd">Speed <input title="Playback speed: bars per second while Play is running." type="range" id="speed" min="1" max="10" step="1" value="4"></label>
+      </div>
+      <p class="foot" id="footSim">Each step closes one bar of the chosen timeframe. Within a bar the adverse extreme is tested against the current stop first, then the favourable extreme against the target, then BE and trail triggers arm and the stop moves. The red stop path shows where the stop sat on every bar.</p>
+      <p class="foot" id="footPlan">Planner: enter where the stop should sit, or drag the thick red line. Turn on Break even, Trailing stop or both, then tweak the trigger, offset and step fields in 0.25 steps: the linked value adapts so the stop still lands on the desired position (trail trigger − step = desired stop). The dashed trigger lines can be dragged too. Apply copies the values into the simulator; Reset planner restores the defaults. Dollar goal works the other way round: type the dollars to lock in and the Desired stop is computed from it, counting the partial exit when it is on. The Dollar outcome card also lists contract counts for the goal and marks the fewest that work.</p>
+      <p class="foot" id="footPart">Partial exit: when on, a dashed line marks Target × Trigger %. Once price reaches it, the chosen share of the position is closed at that level. The stop, break even and trail keep managing the rest. After the fill, the status figure and the P&L column of the levels table show the closed part blended with the remainder exiting at that level, while the chart axis keeps showing the price move.</p>
+    </section>
+
+    <div class="right">
+      <section class="panel pos open" id="pos">
+        <div style="padding:14px 14px 12px">
+          <div class="poshead"><span class="state" id="stState">Open</span><button type="button" class="btn" id="wrOpenSim" title="Open a chart and table of the win rate a trade plan needs at each payoff (average win divided by average loss) to break even.">Win rate × Payoff</button></div>
+          <div class="big" id="stBig">+0<small>$ unrealised</small></div>
+          <div class="sub" id="stSub"></div>
+        </div>
+        <div class="tiles">
+          <div class="tile"><div class="k">Working stop</div><div class="v" id="tStop">—</div></div>
+          <div class="tile"><div class="k">Stop source</div><div class="v" id="tSrc" style="font-family:var(--font-display);font-size:13px">—</div></div>
+          <div class="tile"><div class="k">Best excursion</div><div class="v" id="tBest">—</div></div>
+          <div class="tile"><div class="k">Time in trade</div><div class="v" id="tTime">—</div></div>
+          <div class="tile"><div class="k" title="Return divided by initial risk at the working stop: what the trade keeps, or still loses, if it is stopped right now. Once the trade is closed it shows the realised figure.">Return / Risk now</div><div class="v rrv" id="tRRnow">—</div></div>
+          <div class="tile"><div class="k" title="Return divided by initial risk if the trade runs to the target, counting the partial exit when it is on.">Return / Risk at target</div><div class="v rrv" id="tRRtgt">—</div></div>
+        </div>
+      </section>
+      <section class="panel" id="planPanel">
+        <header><h2>Planner</h2><span class="hint">stop position → BE / TS values</span></header>
+        <div class="sec"><button type="button" class="btn" id="wrOpen" title="Open a chart and table of the win rate a trade plan needs at each payoff (average win divided by average loss) to break even.">Win rate × Payoff</button></div>
+        <div class="sec">
+          <div class="f"><label title="Where the stop should end up, measured from entry. Drag the thick red line on the chart or type it here. Every other planner value adapts so the stop still lands here.">Desired stop <small>$</small></label><div class="in"><input title="Where the stop should end up, measured from entry. Drag the thick red line on the chart or type it here. Every other planner value adapts so the stop still lands here." type="number" id="plS" value="100" step="0.25"><span>$</span></div></div>
+          <div class="grid2" style="margin-top:10px">
+            <div class="f"><label title="Dollars you want locked in once the stop sits at the desired position and, if Partial exit is on, the partial has filled. Typing a value moves the Desired stop to the first $0.25 step that locks at least that amount, and the Dollar outcome card suggests a number of contracts; changing the stop updates this field.">Dollar goal <small>$ locked in</small></label><div class="in"><input title="Dollars you want locked in once the stop sits at the desired position and, if Partial exit is on, the partial has filled. Typing a value moves the Desired stop to the first $0.25 step that locks at least that amount, and the Dollar outcome card suggests a number of contracts; changing the stop updates this field." type="number" id="plGoal" step="any"><span>$</span></div></div>
+            <div class="f"><label title="Return for each dollar of initial risk, shown as x : 1, so a larger number is better. Return is the Dollar goal (dollars locked in at the desired stop) and risk is Contracts × the initial stop. Typing a ratio sets the Dollar goal and the Desired stop at the current contract count; typing a goal or moving the stop updates this field. You can type x on its own, or a fraction, return over risk, such as 1/2 (which is 0.5) or 2:1 (which is 2).">Return / Risk <small>x : 1</small></label><div class="in"><input title="Return for each dollar of initial risk, shown as x : 1, so a larger number is better. Return is the Dollar goal (dollars locked in at the desired stop) and risk is Contracts × the initial stop. Typing a ratio sets the Dollar goal and the Desired stop at the current contract count; typing a goal or moving the stop updates this field. You can type x on its own, or a fraction, return over risk, such as 1/2 (which is 0.5) or 2:1 (which is 2)." type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="1/2" id="plRR"><span>R</span></div></div>
+          </div>
+        </div>
+        <div class="sec">
+          <h3>Break even <label class="sw" title="Include break even in the plan. Alone it places the stop at the desired position by itself; together with the trailing stop it arms first at the trigger and offset below."><input title="Include break even in the plan. Alone it places the stop at the desired position by itself; together with the trailing stop it arms first at the trigger and offset below." type="checkbox" id="plBeOn"><i></i></label></h3>
+          <div class="grid2" id="plBeFields">
+            <div class="f"><label title="Profit at which break even arms. Alone, it only decides when the stop moves to the desired position. With the trailing stop also on, it must come before the trail trigger.">BE trigger <small>$</small></label><div class="in"><input title="Profit at which break even arms. Alone, it only decides when the stop moves to the desired position. With the trailing stop also on, it must come before the trail trigger." type="number" id="plBeTrig" value="50" step="0.25"><span>$</span></div></div>
+            <div class="f"><label title="Where the break-even stop sits, measured from entry. Alone it equals the desired stop, so editing it moves the desired stop. With the trailing stop also on, it must sit below the desired stop.">BE offset <small>$</small></label><div class="in"><input title="Where the break-even stop sits, measured from entry. Alone it equals the desired stop, so editing it moves the desired stop. With the trailing stop also on, it must sit below the desired stop." type="number" id="plBeOff" value="0" step="0.25"><span>$</span></div></div>
+          </div>
+        </div>
+        <div class="sec">
+          <h3>Trailing stop <label class="sw" title="Include the trailing stop in the plan. Alone it places the stop at the desired position by itself; together with break even it finishes the job after BE has armed."><input title="Include the trailing stop in the plan. Alone it places the stop at the desired position by itself; together with break even it finishes the job after BE has armed." type="checkbox" id="plTsOn"><i></i></label></h3>
+          <div class="grid2" id="plTsFields">
+            <div class="f"><label title="Profit at which the trailing stop is first placed. Editing it changes the step so the stop still lands on the desired position: trigger − step = desired stop.">Trail trigger <small>$</small></label><div class="in"><input title="Profit at which the trailing stop is first placed. Editing it changes the step so the stop still lands on the desired position: trigger − step = desired stop." type="number" id="plTsTrig" value="200" step="0.25"><span>$</span></div></div>
+            <div class="f"><label title="Distance between the trail trigger and the stop, and how far price must gain for each later move. Editing it moves the trail trigger so the stop still lands on the desired position.">Trail step <small>$</small></label><div class="in"><input title="Distance between the trail trigger and the stop, and how far price must gain for each later move. Editing it moves the trail trigger so the stop still lands on the desired position." type="number" id="plTsStep" value="100" step="0.25"><span>$</span></div></div>
+          </div>
+        </div>
+        <div class="sec"><button type="button" class="btn" id="plReset" title="Restore the planner inputs to their defaults.">Reset planner</button></div>
+        <div class="sec" id="secSaved">
+          <h3>Saved plans</h3>
+          <div class="saverow"><div class="in"><input type="text" id="planName" maxlength="40" autocomplete="off" spellcheck="false" title="Name for the current plan. Saving under a name that already exists replaces that plan."></div><button type="button" class="btn" id="planSave" title="Save the planner values together with the contracts, stop, target and partial exit settings they depend on. Saved plans are kept in this browser only.">Save</button></div>
+          <p class="svmsg" id="planMsg" aria-live="polite"></p>
+          <div id="planList" data-noi18n></div>
+        </div>
+        <div id="planOut"></div>
+      </section>
+      <section class="panel">
+        <header><h2>Levels</h2><span class="hint">P&amp;L at level</span></header>
+        <div style="overflow-x:auto"><table class="lv"><thead><tr><th>Level</th><th>Move $</th><th id="thPnl">P&amp;L $</th></tr></thead><tbody id="rows"></tbody></table></div>
+      </section>
+      <section class="panel" id="logPanel">
+        <header><h2>Event log</h2><span class="hint" id="logCount"></span></header>
+        <div class="trade" id="tradeLine"></div>
+        <ul class="log" id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <section class="panel">
+    <header><h2>Reference</h2></header>
+    <div class="ref">
+      <div><h4>Time scaling</h4><p>bar σ = 1-min volatility × √(minutes per bar)<br>close = previous close + drift + N(0, σ)<br>high / low extend past open and close by up to ½ σ</p></div>
+      <div><h4>Stop placement</h4><p id="refBE">BE stop = Entry + BE Offset<br>Trailing stop = Trigger − Step, then steps every Step $</p></div>
+      <div><h4>Conventions</h4><p>All limits in dollars per contract; P&L figures multiply by Contracts<br>Vertical axis in $ move from entry; Long profits up, Short down<br>Same-bar conflicts resolve against you: stop before target</p></div>
+      <div><h4>Partial exit</h4><p>Partial level = Target × Partial Trigger %<br>Partial size = Position × Partial Quantity %<br>P&amp;L after the fill = partial part at its level + remainder at the exit<br>33% and 67% count as ⅓ and ⅔<br>Contracts closed are a whole number: nearest to the percentage, halves round up, at least 1 closed and 1 left open</p></div>
+      <div><h4>Planner</h4><p>BE only: Offset = S, trigger chosen freely<br>Trailing only: Trigger = S + Step<br>Both on: BE at its own trigger and offset, then Trail Trigger = S + Step<br>S = desired stop; editing one linked value adapts the other<br>Dollar goal: S = (Goal − c × P) ÷ (N − c); no partial: S = Goal ÷ N<br>Suggested contracts: the fewest that lock the goal with the stop's trigger before the target<br>Return / Risk = return ÷ initial risk, shown as x : 1; initial risk = Contracts × Stop<br>Planner ratio uses the dollars locked at the desired stop; the log uses what each event realises or locks</p></div>
+    </div>
+  </section>
+</div>
+
+<dialog id="wrDlg" aria-labelledby="wrTitle">
+  <div class="wrhead"><h2 id="wrTitle">Win rate × Payoff</h2><button type="button" class="btn" id="wrClose">Close window</button></div>
+  <p class="wrlead">Payoff is the average win divided by the average loss. The break-even win rate is 1 ÷ (1 + payoff): above the curve a plan makes money over many trades, below it the plan loses.</p>
+  <div id="wrBody" data-noi18n></div>
+  <p class="wrlead">Expectancy is the average result per trade, in units of risk (R): win rate × payoff − (1 − win rate). Costs and slippage are not included, so a real plan needs a margin above break even.</p>
+</dialog>
+<script>
+(function(){
+  const $=id=>document.getElementById(id);
+  // ---- language (EN / pt-BR) ----
+  const PT={"Break Even & Trailing Stop Simulator": "Simulador de Break Even e Stop Móvel", "Renko ATM levels on a frequency ladder": "Níveis ATM Renko em uma escada de frequências", "Break Even & Trailing Stop Simulator · Temporal": "Simulador de Break Even e Stop Móvel · Temporal", "Time-based bars with currency limits": "Barras de tempo com limites em moeda", "bar =": "barra =", "bar range ≈": "faixa da barra ≈", "Light": "Claro", "Dark": "Escuro", "Dark mode": "Modo escuro", "LONG": "COMPRA", "SHORT": "VENDA", "Long": "Compra", "Short": "Venda", "Direction": "Direção", "Language": "Idioma", "Parameters": "Parâmetros", "edits reset the simulation": "alterações reiniciam a simulação", "edits restart the run": "alterações reiniciam a execução", "Instrument": "Instrumento", "value": "valor", "Tick value": "Valor do tick", "Contracts": "Contratos", "OCO bracket": "Ordens OCO", "Target": "Alvo", "Break even": "Break even", "Trigger": "Gatilho", "Offset": "Deslocamento", "Stop placement": "Posição do stop", "Entry + Offset (true break even)": "Entrada + Deslocamento (break even real)", "Entry + Trigger + Offset": "Entrada + Gatilho + Deslocamento", "Trailing stop": "Stop móvel", "Step": "Passo", "Time & market": "Tempo e mercado", "Timeframe": "Tempo gráfico", "1 minute": "1 minuto", "2 minutes": "2 minutos", "3 minutes": "3 minutos", "5 minutes": "5 minutos", "10 minutes": "10 minutos", "15 minutes": "15 minutos", "30 minutes": "30 minutos", "1 hour": "1 hora", "Session start": "Início da sessão", "1-min volatility": "Volatilidade de 1 min", "Drift": "Tendência", "$ / bar": "$ / barra", "Path seed": "Semente do caminho", "Bars in session": "Barras na sessão", "Entry": "Entrada", "BE trigger": "Gatilho BE", "BE stop": "Stop BE", "Trail trigger": "Gatilho móvel", "Trail stop": "Stop móvel", "Price": "Preço", "Close": "Fechamento", "Drag on the chart or use ↑ ↓": "Arraste no gráfico ou use ↑ ↓", "Reset": "Reiniciar", "▶ Play": "▶ Rodar", "❚❚ Pause": "❚❚ Pausar", "Step ›": "Avançar ›", "‹ Back": "‹ Voltar", "New path": "Novo caminho", "Speed": "Velocidade", "Entry sits at 0.00 f. Use Long / Short in the top bar to flip the bracket. The ladder keeps the best price reached, so BE and the trail stay armed through pullbacks. The red Stop line moves to the BE or trailing level as each trigger is reached. Reset clears that memory and returns price to entry.": "A entrada fica em 0,00 f. Use Compra / Venda na barra superior para inverter as ordens. A escada guarda o melhor preço alcançado, então o BE e o stop móvel continuam armados durante recuos. A linha vermelha do Stop se move para o nível de BE ou do stop móvel quando cada gatilho é atingido. Reiniciar limpa essa memória e devolve o preço à entrada.", "Each step closes one bar of the chosen timeframe. Within a bar the adverse extreme is tested against the current stop first, then the favourable extreme against the target, then BE and trail triggers arm and the stop moves. The red stop path shows where the stop sat on every bar.": "Cada avanço fecha uma barra do tempo gráfico escolhido. Dentro de uma barra, o extremo adverso é testado primeiro contra o stop atual, depois o extremo favorável contra o alvo, e então os gatilhos de BE e do stop móvel armam e o stop se move. O caminho vermelho mostra onde o stop estava em cada barra.", "REWARD": "GANHO", "RISK": "RISCO", "LOCKED": "GARANTIDO", "STOP · BE": "STOP · BE", "STOP · TRAIL": "STOP · MÓVEL", "INITIAL STOP": "STOP INICIAL", "TARGET": "ALVO", "BE TRIGGER": "GATILHO BE", "BE STOP": "STOP BE", "TRAIL TRIGGER": "GATILHO MÓVEL", "TRAIL STOP · first": "STOP MÓVEL · inicial", "TRAIL STOP": "STOP MÓVEL", "ENTRY": "ENTRADA", "{0} MIN BARS": "BARRAS DE {0} MIN", "CLOSE": "FECH.", "INITIAL": "INICIAL", "BE TRIG": "GAT. BE", "TRAIL TRIG": "GAT. MÓVEL", "TRAIL 1st": "MÓVEL 1º", "STOP·TRAIL": "STOP·MÓVEL", "Working stop": "Stop ativo", "Stop source": "Origem do stop", "Locked in": "Garantido", "Best excursion": "Melhor excursão", "Time in trade": "Tempo na operação", "Levels": "Níveis", "relative to entry": "em relação à entrada", "P&L at level": "Resultado no nível", "Level": "Nível", "Boxes": "Boxes", "P&L": "Resultado", "Move $": "Movimento $", "P&L $": "Resultado $", "Event log": "Registro de eventos", "Initial stop": "Stop inicial", "Trail stop (first)": "Stop móvel (inicial)", "Target filled": "Alvo atingido", "Stopped out": "Stopado", "f realised": "f realizado", "f unrealised": "f não realizado", "realised": "realizado", "unrealised": "não realizado", "Open · {0}": "Aberta · {0}", "{0}. Target reached before any stop. {1} ticks{2}.": "{0}. Alvo atingido antes de qualquer stop. {1} ticks{2}.", "{0}, exited by {1} at {2} f. {3} ticks{4}.": "{0}, saída pelo {1} em {2} f. {3} ticks{4}.", "{0} ticks{1}.": "{0} ticks{1}.", "BE armed.": "BE armado.", "BE arms at {0} f.": "BE arma em {0} f.", "BE off.": "BE desligado.", "Trail armed.": "Stop móvel armado.", "Trail arms at {0} f.": "Stop móvel arma em {0} f.", "Trail off.": "Stop móvel desligado.", "BE arms at {0}.": "BE arma em {0}.", "Trail arms at {0}.": "Stop móvel arma em {0}.", "{0}. Target reached at {1}, after {2}.": "{0}. Alvo atingido às {1}, após {2}.", "{0}, exited by {1} at {2}, after {3}.": "{0}, saída pelo {1} às {2}, após {3}.", "{0} of {1} bars.": "{0} de {1} barras.", "{0} bars": "{0} barras", "bar {0}/{1} · O {2} H {3} L {4} C {5}": "barra {0}/{1} · A {2} M {3} m {4} F {5}", "no bars yet": "nenhuma barra ainda", "<b>BE armed</b> · stop moved to {0} f": "<b>BE armado</b> · stop movido para {0} f", "<b>Trail armed</b> · stop placed at {0} f": "<b>Stop móvel armado</b> · stop colocado em {0} f", "<b>Trail stepped</b> · stop now {0} f": "<b>Stop móvel avançou</b> · stop agora em {0} f", "<b>Target filled</b> at {0} f": "<b>Alvo atingido</b> em {0} f", "<b>Stopped out</b> by {0} at {1} f": "<b>Stopado</b> pelo {0} em {1} f", "<b>BE armed</b> · stop to {0}": "<b>BE armado</b> · stop para {0}", "<b>Trail armed</b> · stop placed at {0}": "<b>Stop móvel armado</b> · stop colocado em {0}", "<b>Trail stepped</b> · stop now {0}": "<b>Stop móvel avançou</b> · stop agora em {0}", "<b>Target filled</b> at {0}": "<b>Alvo atingido</b> em {0}", "<b>Stopped out</b> by {0} at {1}": "<b>Stopado</b> pelo {0} em {1}", "<b>Stopped out</b> on close by {0} at {1}": "<b>Stopado</b> no fechamento pelo {0} em {1}", "Move the price to generate events.": "Mova o preço para gerar eventos.", "Press Play or Step to advance the bars.": "Pressione Rodar ou Avançar para avançar as barras.", "{0} event": "{0} evento", "{0} events": "{0} eventos", "Renko must be 2 or more: a box is Renko − 1 ticks.": "Renko deve ser 2 ou mais: um box é Renko − 1 ticks.", "Stop and Target must be positive dollar amounts.": "Stop e Alvo devem ser valores positivos em dólares.", "BE offset": "Deslocamento BE", "bar σ = {0} × √{1} = <b>${2}</b><br>typical bar range ≈ <b>${3}</b> · session <b>{4} bars = {5} min</b>": "σ da barra = {0} × √{1} = <b>${2}</b><br>faixa típica da barra ≈ <b>${3}</b> · sessão <b>{4} barras = {5} min</b>", "BE stop = Entry + BE Offset": "Stop BE = Entrada + Deslocamento BE", "BE stop = Entry + BE Trigger + BE Offset": "Stop BE = Entrada + Gatilho BE + Deslocamento BE", "Trailing stop = Trigger − Step": "Stop móvel = Gatilho − Passo", "Trailing stop = Trigger − Step, then steps every Step $": "Stop móvel = Gatilho − Passo, depois avança a cada Passo $", "Reference": "Referência", "Renko conversions": "Conversões Renko", "(Renko − 1) = 1 box = ½ frequency": "(Renko − 1) = 1 box = ½ frequência", "1 frequency = 2 boxes = 2 × (Renko − 1) ticks": "1 frequência = 2 boxes = 2 × (Renko − 1) ticks", "Conventions": "Convenções", "Vertical axis in frequencies, 0.25 step": "Eixo vertical em frequências, passo de 0,25", "BE Offset in ticks, all other distances in frequencies": "Deslocamento do BE em ticks, todas as outras distâncias em frequências", "Long / Short inverts the OCO bracket": "Compra / Venda inverte as ordens OCO", "Time scaling": "Escala de tempo", "bar σ = 1-min volatility × √(minutes per bar)": "σ da barra = volatilidade de 1 min × √(minutos por barra)", "close = previous close + drift + N(0, σ)": "fechamento = fechamento anterior + tendência + N(0, σ)", "high / low extend past open and close by up to ½ σ": "máxima / mínima excedem abertura e fechamento em até ½ σ", "Vertical axis in $ move from entry; Long profits up, Short down": "Eixo vertical em $ a partir da entrada; Compra lucra para cima, Venda para baixo", "Same-bar conflicts resolve against you: stop before target": "Conflitos na mesma barra resolvem contra você: stop antes do alvo", "Simulated price in frequencies": "Preço simulado em frequências", "Break-even stop placement": "Posição do stop de break even", "Price ladder in frequencies with stop, entry, target and ATM levels": "Escada de preço em frequências com stop, entrada, alvo e níveis ATM", "Price bars over time with stop, entry, target and ATM levels in dollars": "Barras de preço no tempo com stop, entrada, alvo e níveis ATM em dólares", "Renko brick size in ticks. One box is Renko − 1 ticks and one frequency is two boxes, so this sets every tick conversion on the page.": "Tamanho do tijolo Renko em ticks. Um box é Renko − 1 ticks e uma frequência são dois boxes, então isso define todas as conversões de ticks da página.", "Dollar value of one tick for one contract. Set above zero to show P&L in dollars on the chart tags and in the table.": "Valor em dólares de um tick para um contrato. Acima de zero, o resultado em dólares aparece nas etiquetas do gráfico e na tabela.", "Number of contracts. Multiplies every dollar figure.": "Número de contratos. Multiplica todos os valores em dólares.", "Initial stop loss, in frequencies from entry. The red Stop line starts here and moves when BE or the trail arms.": "Stop loss inicial, em frequências a partir da entrada. A linha vermelha do Stop começa aqui e se move quando o BE ou o stop móvel arma.", "Profit target, in frequencies from entry.": "Alvo de lucro, em frequências a partir da entrada.", "Enable the break-even rule. When off, the BE lines are hidden and the stop never moves to break even.": "Ativa a regra de break even. Desligado, as linhas de BE ficam ocultas e o stop nunca vai para o break even.", "Profit in frequencies that price must reach before the stop moves to break even.": "Lucro em frequências que o preço precisa atingir antes de o stop ir para o break even.", "Ticks added to entry when the stop moves to break even, to cover costs. This is the only distance entered in ticks.": "Ticks somados à entrada quando o stop vai para o break even, para cobrir custos. É a única distância informada em ticks.", "Where the stop goes when the BE trigger is reached: at Entry + Offset (true break even), or at Entry + Trigger + Offset as written in the original sketch.": "Para onde o stop vai quando o gatilho de BE é atingido: Entrada + Deslocamento (break even real) ou Entrada + Gatilho + Deslocamento, como escrito no esboço original.", "Enable the trailing stop. When off, the trail lines are hidden and the stop never trails.": "Ativa o stop móvel. Desligado, as linhas do stop móvel ficam ocultas e o stop nunca acompanha o preço.", "Profit in frequencies that price must reach before the trailing stop is placed at Trigger − Step.": "Lucro em frequências que o preço precisa atingir antes de o stop móvel ser colocado em Gatilho − Passo.", "Distance in frequencies between the best price reached and the trailing stop. The stop moves forward one Step each time price gains another Step.": "Distância em frequências entre o melhor preço alcançado e o stop móvel. O stop avança um Passo cada vez que o preço ganha mais um Passo.", "Simulated price in frequencies. Drag it, or drag on the chart, to move price and watch the stop react.": "Preço simulado em frequências. Arraste aqui ou no gráfico para mover o preço e ver o stop reagir.", "Minutes per bar. Each Step closes one bar of this size; bar volatility scales with the square root of the minutes.": "Minutos por barra. Cada Avançar fecha uma barra desse tamanho; a volatilidade da barra cresce com a raiz quadrada dos minutos.", "Clock time of the first bar. Only used for the time labels on the x axis and in the event log.": "Horário da primeira barra. Usado apenas nos rótulos de tempo do eixo x e no registro de eventos.", "Fixed dollar amount added to every bar close on top of the random move. Positive pushes price up, negative pushes it down, zero is unbiased.": "Valor fixo em dólares somado a cada fechamento além do movimento aleatório. Positivo empurra o preço para cima, negativo para baixo, zero é neutro.", "Number that selects the random price sequence. The same seed and timeframe always reproduce the same bars. New path picks a random seed.": "Número que escolhe a sequência aleatória de preços. A mesma semente e tempo gráfico sempre reproduzem as mesmas barras. Novo caminho sorteia uma semente.", "How many bars the session contains (10 to 200). Playback stops at the last bar if the trade is still open.": "Quantas barras a sessão contém (10 a 200). A reprodução para na última barra se a operação ainda estiver aberta.", "Profit in dollars that price must reach before the stop moves to break even.": "Lucro em dólares que o preço precisa atingir antes de o stop ir para o break even.", "Dollars added to entry when the stop moves to break even, to cover costs. With the literal placement it is added to the trigger instead.": "Dólares somados à entrada quando o stop vai para o break even, para cobrir custos. Na posição literal, são somados ao gatilho.", "Profit in dollars that price must reach before the trailing stop is placed at Trigger − Step.": "Lucro em dólares que o preço precisa atingir antes de o stop móvel ser colocado em Gatilho − Passo.", "Distance in dollars between the best price reached and the trailing stop. The stop moves forward one Step each time price gains another Step.": "Distância em dólares entre o melhor preço alcançado e o stop móvel. O stop avança um Passo cada vez que o preço ganha mais um Passo.", "Playback speed: bars per second while Play is running.": "Velocidade de reprodução: barras por segundo enquanto Rodar está ativo.", "SIMULATOR": "SIMULADOR", "PLANNER": "PLANEJADOR", "Mode": "Modo", "Planner": "Planejador", "stop position → BE / TS values": "posição do stop → valores de BE / TS", "Desired stop": "Stop desejado", "Trigger price": "Preço de gatilho", "Break even only": "Somente break even", "Trailing stop only": "Somente stop móvel", "Combined plan": "Plano combinado", "Trail step": "Passo móvel", "Apply to simulator": "Aplicar no simulador", "Offset rounded to whole ticks.": "Deslocamento arredondado para ticks inteiros.", "At {0} the stop moves to {1}{2}.": "Em {0} o stop vai para {1}{2}.", "At {0} the stop is placed at {1}{2}, then advances every {3}.": "Em {0} o stop é colocado em {1}{2} e depois avança a cada {3}.", "At {0} the stop moves to {1}. At {2} it moves to {3}{4}, then advances every {5}.": "Em {0} o stop vai para {1}. Em {2} vai para {3}{4} e depois avança a cada {5}.", "Not reachable with break even: the offset would be negative.": "Não alcançável com break even: o deslocamento seria negativo.", "The step must be at least 0.25 f.": "O passo deve ser de pelo menos 0,25 f.", "The desired stop is beyond the initial stop.": "O stop desejado está além do stop inicial.", "The BE offset must be below the desired stop, otherwise the trail adds nothing.": "O deslocamento de BE deve ficar abaixo do stop desejado, senão o stop móvel não acrescenta nada.", "The BE trigger must be beyond its own offset.": "O gatilho de BE deve estar além do seu próprio deslocamento.", "DESIRED STOP": "STOP DESEJADO", "TRIGGER PRICE": "PREÇO DE GATILHO", "Include break even in the plan. Alone it places the stop at the desired position by itself; together with the trailing stop it arms first at the trigger and offset below.": "Inclui o break even no plano. Sozinho, coloca o stop na posição desejada por conta própria; junto com o stop móvel, arma primeiro no gatilho e deslocamento abaixo.", "Include the trailing stop in the plan. Alone it places the stop at the desired position by itself; together with break even it finishes the job after BE has armed.": "Inclui o stop móvel no plano. Sozinho, coloca o stop na posição desejada por conta própria; junto com o break even, completa o trabalho depois que o BE armou.", "Restore the planner inputs to their defaults.": "Restaura as entradas do planejador para os valores padrão.", "Reset planner": "Reiniciar planejador", "Turn on Break even, Trailing stop or both to get a plan.": "Ligue Break even, Stop móvel ou ambos para obter um plano.", "Simulator: play the price and watch the stop react. Planner: start from the stop you want and get the BE / TS values. Only one is active at a time.": "Simulador: mova o preço e veja o stop reagir. Planejador: parta do stop que você quer e obtenha os valores de BE / TS. Apenas um fica ativo por vez.", "Where the stop should end up, measured from entry. Drag the thick red line on the chart or type it here. Every other planner value adapts so the stop still lands here.": "Onde o stop deve ficar, medido a partir da entrada. Arraste a linha vermelha grossa no gráfico ou digite aqui. Todos os outros valores do planejador se adaptam para o stop continuar aqui.", "Profit at which break even arms. Alone, it only decides when the stop moves to the desired position. With the trailing stop also on, it must come before the trail trigger.": "Lucro em que o break even arma. Sozinho, decide apenas quando o stop vai para a posição desejada. Com o stop móvel também ligado, deve vir antes do gatilho móvel.", "Where the break-even stop sits, measured from entry. Alone it equals the desired stop, so editing it moves the desired stop. With the trailing stop also on, it must sit below the desired stop.": "Onde o stop de break even fica, medido a partir da entrada. Sozinho, é igual ao stop desejado, então editá-lo move o stop desejado. Com o stop móvel também ligado, deve ficar abaixo do stop desejado.", "Profit at which the trailing stop is first placed. Editing it changes the step so the stop still lands on the desired position: trigger − step = desired stop.": "Lucro em que o stop móvel é colocado pela primeira vez. Editá-lo altera o passo para que o stop continue na posição desejada: gatilho − passo = stop desejado.", "Distance between the trail trigger and the stop, and how far price must gain for each later move. Editing it moves the trail trigger so the stop still lands on the desired position.": "Distância entre o gatilho móvel e o stop, e quanto o preço precisa ganhar para cada avanço seguinte. Editá-lo move o gatilho móvel para que o stop continue na posição desejada.", "BE only: Offset = S, trigger chosen freely": "Somente BE: Deslocamento = S, gatilho livre", "Trailing only: Trigger = S + Step": "Somente móvel: Gatilho = S + Passo", "Both on: BE at its own trigger and offset, then Trail Trigger = S + Step": "Ambos ligados: BE no próprio gatilho e deslocamento, depois Gatilho móvel = S + Passo", "S = desired stop; editing one linked value adapts the other": "S = stop desejado; alterar um valor vinculado ajusta o outro", "The BE trigger must be below the trail trigger so BE arms first.": "O gatilho de BE deve ficar antes do gatilho móvel para o BE armar primeiro.", "The step must be at least $0.25.": "O passo deve ser de pelo menos $0,25.", "Partial exit": "Saída parcial", "% of target": "% do alvo", "Quantity": "Quantidade", "% of position": "% da posição", "PARTIAL": "PARCIAL", "Partial": "Parcial", "Partial filled.": "Parcial executada.", "Partial off.": "Parcial desligada.", "Partial fills at {0} f.": "Parcial executa em {0} f.", "Partial fills at {0}.": "Parcial executa em {0}.", "<b>Partial filled</b> · {0} ct at {1} f": "<b>Parcial executada</b> · {0} ct em {1} f", "Partial exit trigger": "Gatilho da saída parcial", "Partial exit quantity": "Quantidade da saída parcial", "Enable a partial exit. When price reaches the partial trigger, the chosen share of the position is closed there and the rest keeps running under the stop, break even and trail.": "Ativa uma saída parcial. Quando o preço atinge o gatilho parcial, a fração escolhida da posição é encerrada ali e o restante continua sob o stop, o break even e o stop móvel.", "Where the partial exit sits, as a percentage of the distance from entry to target. 33% counts as one third. The level is rounded to a whole tick.": "Onde fica a saída parcial, como porcentagem da distância entre a entrada e o alvo. 33% conta como um terço. O nível é arredondado para um tick inteiro.", "Where the partial exit sits, as a percentage of the distance from entry to target. 33% counts as one third.": "Onde fica a saída parcial, como porcentagem da distância entre a entrada e o alvo. 33% conta como um terço.", "Partial level = Target × Partial Trigger %": "Nível parcial = Alvo × Gatilho parcial %", "Partial size = Position × Partial Quantity %": "Tamanho parcial = Posição × Quantidade parcial %", "P&L after the fill = partial part at its level + remainder at the exit": "Resultado após a parcial = parte parcial no seu nível + restante na saída", "33% and 67% count as ⅓ and ⅔; the Renko level is rounded to a whole tick": "33% e 67% contam como ⅓ e ⅔; o nível Renko é arredondado para um tick inteiro", "33% and 67% count as ⅓ and ⅔": "33% e 67% contam como ⅓ e ⅔", "incl. partial": "incl. parcial", "Partial exit: when on, a dashed line marks Target × Trigger %. Once price reaches it, the chosen share of the position is closed at that level. The stop, break even and trail keep managing the rest. After the fill, the status figure and the P&L column of the levels table show the closed part blended with the remainder exiting at that level, while the chart axis keeps showing the price move.": "Saída parcial: ligada, uma linha tracejada marca Alvo × Gatilho %. Quando o preço a atinge, a fração escolhida da posição é encerrada nesse nível. O stop, o break even e o stop móvel continuam gerindo o restante. Após a execução, o valor de status e a coluna de resultado da tabela de níveis mostram a parte encerrada combinada com o restante saindo naquele nível, enquanto o eixo do gráfico continua mostrando o movimento do preço.", "PART": "PARC", "Dollar goal": "Meta em dólares", "$ locked in": "$ garantido", "Dollar outcome": "Resultado em dólares", "Locked in at the desired stop": "Garantido no stop desejado", "At target": "No alvo", "Until the partial fills at {0}, the stop alone locks {1}.": "Até a parcial executar em {0}, o stop sozinho garante {1}.", "Dollars you want locked in once the stop sits at the desired position and, if Partial exit is on, the partial has filled. Typing a value moves the Desired stop to the nearest 0.25 f; changing the stop updates this field. Needs a tick value above zero.": "Dólares que você quer garantir quando o stop estiver na posição desejada e, se a Saída parcial estiver ligada, a parcial tiver sido executada. Digitar um valor move o Stop desejado para o 0,25 f mais próximo; alterar o stop atualiza este campo. Exige valor do tick acima de zero.", "Dollars you want locked in once the stop sits at the desired position and, if Partial exit is on, the partial has filled. Typing a value moves the Desired stop to the first $0.25 step that locks at least that amount, and the Dollar outcome card suggests a number of contracts; changing the stop updates this field.": "Dólares que você quer garantir quando o stop estiver na posição desejada e, se a Saída parcial estiver ligada, a parcial tiver sido executada. Digitar um valor move o Stop desejado para o primeiro passo de $0,25 que garante ao menos esse valor, e o cartão Resultado em dólares sugere um número de contratos; alterar o stop atualiza este campo.", "Dollar goal: S = (Goal ÷ $ per f − c × P) ÷ (N − c); no partial: S = Goal ÷ ($ per f × N)": "Meta em dólares: S = (Meta ÷ $ por f − c × P) ÷ (N − c); sem parcial: S = Meta ÷ ($ por f × N)", "The first $0.25 stop that locks at least {0} is {1}.": "O primeiro stop de $0,25 que garante ao menos {0} é {1}.", "The BE trigger is at or beyond the target, so the trade would already be closed.": "O gatilho de BE está no alvo ou além dele, então a operação já estaria encerrada.", "The trail trigger is at or beyond the target, so the trade would already be closed.": "O gatilho móvel está no alvo ou além dele, então a operação já estaria encerrada.", "Typical move of a 1-minute bar in dollars per contract. Bars on longer timeframes scale by the square root of their minutes.": "Movimento típico de uma barra de 1 minuto em dólares por contrato. Barras de tempos maiores escalam pela raiz quadrada dos seus minutos.", "Initial stop loss, in dollars per contract below entry. The red Stop line starts here and moves when BE or the trail arms.": "Stop loss inicial, em dólares por contrato abaixo da entrada. A linha vermelha do Stop começa aqui e se move quando o BE ou o stop móvel arma.", "Profit target, in dollars per contract above entry. The trade closes as a win when a bar reaches it.": "Alvo de lucro, em dólares por contrato acima da entrada. A operação fecha com ganho quando uma barra o atinge.", "All limits in dollars per contract; P&L figures multiply by Contracts": "Todos os limites em dólares por contrato; os resultados multiplicam por Contratos", "Share of the position closed at the partial trigger. 33% and 67% count as one third and two thirds. The result is rounded to a whole number of contracts, halves up, so 3 contracts at 50% closes 2.": "Fração da posição encerrada no gatilho parcial. 33% e 67% contam como um terço e dois terços. O resultado é arredondado para um número inteiro de contratos, metades para cima, então 3 contratos a 50% encerram 2.", "Contracts for a goal of {0}": "Contratos para uma meta de {0}", "Locks": "Garante", "Risk": "Risco", "suggested": "sugerido", "({0} at partial)": "({0} na parcial)", "Stop reaches {0} when price hits {1}. Click to use {2} contracts.": "O stop chega a {0} quando o preço atinge {1}. Clique para usar {2} contratos.", "Would need the stop at {0} with its trigger at {1}, which the target or the break-even settings rule out.": "Exigiria o stop em {0} com o gatilho em {1}, o que o alvo ou as configurações de break even não permitem.", "Suggested: the fewest contracts that lock the goal with the trigger before the target. Click a row to use it.": "Sugerido: o menor número de contratos que garante a meta com o gatilho antes do alvo. Clique em uma linha para usá-la.", "No contract count up to 20 can lock this with the current target, step and break-even settings.": "Nenhuma quantidade de até 20 contratos garante isso com o alvo, o passo e as configurações de break even atuais.", "Suggested contracts: the fewest that lock the goal with the stop's trigger before the target": "Contratos sugeridos: o menor número que garante a meta com o gatilho do stop antes do alvo", "Partial exit needs 2 or more contracts.": "A saída parcial exige 2 ou mais contratos.", "Contracts closed are a whole number: nearest to the percentage, halves round up, at least 1 closed and 1 left open": "Os contratos encerrados são um número inteiro: o mais próximo da porcentagem, metades arredondam para cima, ao menos 1 encerrado e 1 aberto", "Number of contracts. Stop, target, break even, trail and partial levels are dollars per contract; every P&L figure is multiplied by this.": "Número de contratos. Os níveis de stop, alvo, break even, stop móvel e parcial são dólares por contrato; todo valor de resultado é multiplicado por este número.", "<b>Partial filled</b> · {0} of {1} contracts closed at {2}, {3} still open": "<b>Parcial executada</b> · {0} de {1} contratos encerrados em {2}, {3} ainda abertos", "$ / CONTRACT": "$ / CONTRATO", "Dollar goal: S = (Goal − c × P) ÷ (N − c); no partial: S = Goal ÷ N": "Meta em dólares: S = (Meta − c × P) ÷ (N − c); sem parcial: S = Meta ÷ N", "Planner: enter where the stop should sit, or drag the thick red line. Turn on Break even, Trailing stop or both, then tweak the trigger, offset and step fields in 0.25 steps: the linked value adapts so the stop still lands on the desired position (trail trigger − step = desired stop). The dashed trigger lines can be dragged too. Apply copies the values into the simulator; Reset planner restores the defaults. Dollar goal works the other way round: type the dollars to lock in and the Desired stop is computed from it, counting the partial exit when it is on. The Dollar outcome card also lists contract counts for the goal and marks the fewest that work.": "Planejador: informe onde o stop deve ficar ou arraste a linha vermelha grossa. Ligue Break even, Stop móvel ou ambos e ajuste os campos de gatilho, deslocamento e passo em incrementos de 0,25: o valor vinculado se adapta para que o stop continue na posição desejada (gatilho móvel − passo = stop desejado). As linhas tracejadas de gatilho também podem ser arrastadas. Aplicar copia os valores para o simulador; Reiniciar planejador restaura os padrões. A Meta em dólares funciona ao contrário: digite os dólares a garantir e o Stop desejado é calculado a partir dela, contando a saída parcial quando ligada. O cartão Resultado em dólares também lista quantidades de contratos para a meta e marca a menor que funciona.", "Return / Risk": "Retorno / Risco", "Initial risk": "Risco inicial", "Return / Risk locked at the desired stop": "Retorno / Risco garantido no stop desejado", "Return / Risk at target": "Retorno / Risco no alvo", "Return at target": "Retorno no alvo", "loss of {0} × risk": "perda de {0} × risco", "still risks {0} × risk": "ainda arrisca {0} × risco", "Planner ratio uses the dollars locked at the desired stop; the log uses what each event realises or locks": "A razão do planejador usa os dólares garantidos no stop desejado; o registro usa o que cada evento realiza ou garante", "Return for each dollar of initial risk, shown as x : 1, so a larger number is better. Return is the Dollar goal (dollars locked in at the desired stop) and risk is Contracts × the initial stop. Typing a ratio sets the Dollar goal and the Desired stop at the current contract count; typing a goal or moving the stop updates this field. You can type x on its own, or a fraction, return over risk, such as 1/2 (which is 0.5) or 2:1 (which is 2).": "Retorno para cada dólar de risco inicial, mostrado como x : 1, então um número maior é melhor. O retorno é a Meta em dólares (dólares garantidos no stop desejado) e o risco é Contratos × o stop inicial. Digitar uma razão define a Meta em dólares e o Stop desejado na quantidade atual de contratos; digitar uma meta ou mover o stop atualiza este campo. Você pode digitar apenas x, ou uma fração, retorno sobre risco, por exemplo 1/2 (que é 0,5) ou 2:1 (que é 2).", "Return / Risk = return ÷ initial risk, shown as x : 1; initial risk = Contracts × Stop": "Retorno / Risco = retorno ÷ risco inicial, mostrado como x : 1; risco inicial = Contratos × Stop", "realised {0}": "realizado {0}", "locks {0}": "garante {0}", "break even": "zero a zero", "locks break even": "garante o zero a zero", "realised break even": "realizado no zero a zero", "x : 1": "x : 1", "Saved plans": "Planos salvos", "Save": "Salvar", "Plan name": "Nome do plano", "Name for the current plan. Saving under a name that already exists replaces that plan.": "Nome para o plano atual. Salvar com um nome que já existe substitui aquele plano.", "Save the planner values together with the contracts, stop, target and partial exit settings they depend on. Saved plans are kept in this browser only.": "Salva os valores do planejador junto com os contratos, stop, alvo e saída parcial dos quais eles dependem. Os planos salvos ficam apenas neste navegador.", "No saved plans yet.": "Nenhum plano salvo ainda.", "Delete?": "Excluir?", "Type a name first.": "Digite um nome primeiro.", "Saved “{0}”.": "“{0}” salvo.", "Updated “{0}”.": "“{0}” atualizado.", "Loaded “{0}”.": "“{0}” carregado.", "Deleted “{0}”.": "“{0}” excluído.", "Load this plan": "Carregar este plano", "Delete this plan": "Excluir este plano", "This browser is not storing saved plans, so they will be gone when the page closes.": "Este navegador não está guardando os planos salvos, então eles serão perdidos quando a página for fechada.", "partial": "parcial", "Win rate × Payoff": "Taxa de acerto × Payoff", "Open a chart and table of the win rate a trade plan needs at each payoff (average win divided by average loss) to break even.": "Abre um gráfico e uma tabela com a taxa de acerto que um plano precisa em cada payoff (ganho médio dividido pela perda média) para empatar.", "Payoff is the average win divided by the average loss. The break-even win rate is 1 ÷ (1 + payoff): above the curve a plan makes money over many trades, below it the plan loses.": "Payoff é o ganho médio dividido pela perda média. A taxa de acerto de empate é 1 ÷ (1 + payoff): acima da curva o plano ganha dinheiro ao longo de muitas operações, abaixo dela o plano perde.", "Expectancy is the average result per trade, in units of risk (R): win rate × payoff − (1 − win rate). Costs and slippage are not included, so a real plan needs a margin above break even.": "Expectativa é o resultado médio por operação, em unidades de risco (R): taxa de acerto × payoff − (1 − taxa de acerto). Custos e slippage não estão incluídos, então um plano real precisa de uma margem acima do empate.", "Payoff": "Payoff", "Win rate": "Taxa de acerto", "Break-even win rate": "Taxa de acerto de empate", "Expectancy per trade (R) at a win rate of": "Expectativa por operação (R) com taxa de acerto de", "PROFITABLE": "LUCRATIVO", "LOSING": "PERDEDOR", "Payoff (x : 1)": "Payoff (x : 1)", "Break-even curve of win rate against payoff": "Curva de empate da taxa de acerto em função do payoff", "Close window": "Fechar", "locked": "garantido", "at target": "no alvo", "Current plan, Return / Risk locked at the desired stop: {0} : 1, which breaks even at a win rate of {1}.": "Plano atual, Retorno / Risco garantido no stop desejado: {0} : 1, que empata com uma taxa de acerto de {1}.", "Return / Risk at target: {0} : 1, which breaks even at a win rate of {1}.": "Retorno / Risco no alvo: {0} : 1, que empata com uma taxa de acerto de {1}.", "Each point treats that return as the average win and the initial stop as the average loss.": "Cada ponto trata aquele retorno como o ganho médio e o stop inicial como a perda média.", "Return / Risk now": "Retorno / Risco agora", "at the stop": "no stop", "Return divided by initial risk at the working stop: what the trade keeps, or still loses, if it is stopped right now. Once the trade is closed it shows the realised figure.": "Retorno dividido pelo risco inicial no stop atual: o que a operação mantém, ou ainda perde, se for estopada agora. Depois que a operação fecha, mostra o valor realizado.", "Return divided by initial risk if the trade runs to the target, counting the partial exit when it is on.": "Retorno dividido pelo risco inicial se a operação for até o alvo, contando a saída parcial quando ela está ligada.", "at the stop now": "no stop agora", "Simulator, Return / Risk locked once the stop rules have armed: {0} : 1, which breaks even at a win rate of {1}.": "Simulador, Retorno / Risco garantido depois que as regras de stop armam: {0} : 1, que empata com uma taxa de acerto de {1}.", "With both off, the plan is the plain stop and target.": "Com os dois desligados, o plano é apenas o stop e o alvo."};
+  let lang='en'; try{lang=localStorage.getItem('bets-lang')==='pt'?'pt':'en'}catch(e){}
+  const tr=(k,...a)=>{let s=(lang==='pt'&&PT[k]!==undefined)?PT[k]:k;a.forEach((v,i)=>{s=s.split('{'+i+'}').join(v)});return s};
+  const i18nStatic=()=>{
+    const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:n=>{const p=n.parentNode;if(!p||p.nodeName==='SCRIPT'||p.nodeName==='STYLE'||p.closest('[data-noi18n]'))return NodeFilter.FILTER_REJECT;return n.nodeValue.trim()?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT}});
+    const nodes=[];while(w.nextNode())nodes.push(w.currentNode);
+    nodes.forEach(n=>{if(n.__en===undefined)n.__en=n.nodeValue;const lead=n.__en.match(/^\s*/)[0],trail=n.__en.match(/\s*$/)[0];n.nodeValue=lead+tr(n.__en.trim())+trail});
+    document.querySelectorAll('[title]').forEach(e=>{if(e.dataset.titleEn===undefined)e.dataset.titleEn=e.title;e.title=tr(e.dataset.titleEn)});
+    document.querySelectorAll('[aria-label]').forEach(e=>{if(e.dataset.alEn===undefined)e.dataset.alEn=e.getAttribute('aria-label');e.setAttribute('aria-label',tr(e.dataset.alEn))});
+    document.documentElement.lang=lang==='pt'?'pt-BR':'en';
+    $('langEn').setAttribute('aria-pressed',String(lang==='en'));$('langPt').setAttribute('aria-pressed',String(lang==='pt'));
+  };
+  // theme
+  const root=document.documentElement, tb=$('themeBtn');
+  const sysDark=()=>window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const applyTheme=t=>{ if(t) root.setAttribute('data-theme',t); else root.removeAttribute('data-theme');
+    const dark=t?t==='dark':sysDark(); tb.setAttribute('aria-checked',String(dark)); tb.querySelector('.tlabel').textContent=tr(dark?'Dark':'Light'); };
+  let saved=null; try{saved=localStorage.getItem('bets-theme')}catch(e){}
+  applyTheme(saved==='dark'||saved==='light'?saved:(root.getAttribute('data-theme')||null));
+  tb.addEventListener('click',()=>{const next=tb.getAttribute('aria-checked')==='true'?'light':'dark';applyTheme(next);try{localStorage.setItem('bets-theme',next)}catch(e){}});
+
+  const ids=['tf','start','vol','drift','seed','maxBars','stopD','tgtD','beOn','beTrig','beOff','beMode','tsOn','tsTrig','tsStep','partOn','partTrig','partQty','qty'];
+  const el={}; ids.forEach(i=>el[i]=$(i));
+  // ---- arithmetic in the number fields: type 3/2, 250*4, 1.5+0.25 or (2+1)/4 and the field works it out ----
+  const calc=t=>{const s=String(t).replace(/\s+/g,'').replace(/,/g,'.').replace(/[x×]/gi,'*').replace(/÷/g,'/'); let i=0;
+    const atom=()=>{ if(s[i]==='('){i++; const v=expr(); if(s[i]!==')') throw 0; i++; return v;} if(s[i]==='-'){i++; return -atom();} if(s[i]==='+'){i++; return atom();} const m=/^(\d+\.?\d*|\.\d+)/.exec(s.slice(i)); if(!m) throw 0; i+=m[0].length; return parseFloat(m[0]); };
+    const term=()=>{let v=atom(); while(s[i]==='*'||s[i]==='/'){const o=s[i++], r=atom(); v=o==='*'?v*r:v/r;} return v;};
+    const expr=()=>{let v=term(); while(s[i]==='+'||s[i]==='-'){const o=s[i++], r=term(); v=o==='+'?v+r:v-r;} return v;};
+    try{const v=expr(); return i===s.length&&isFinite(v)?v:NaN;}catch(e){return NaN;} };
+  // a field being used as a calculator is a text field for the moment; an unfinished sum keeps the last good value
+  const num=(e,d)=>{let v; if(e.dataset.calc){v=calc(e.value); if(isNaN(v)) v=e._last; else e._last=v;} else v=parseFloat(e.value); return v===undefined||isNaN(v)?d:v};
+  // switching the field's type can drop focus in some browsers (Safari), so the switch is flagged and focus is put back
+  const toCalc=e=>{ if(e.type!=='number'||e.disabled||e.readOnly) return false; e._last=parseFloat(e.value); e._old=e.value; e.dataset.calc='1'; e._sw=true; e.type='text'; if(document.activeElement!==e) e.focus(); e._sw=false; return true; };
+  const fromCalc=(e,cancel)=>{ if(!e.dataset.calc||e._sw) return; const v=cancel?NaN:calc(e.value), had=document.activeElement===e; delete e.dataset.calc; e._sw=true; e.type='number'; e.value=isNaN(v)?e._old:+v.toFixed(6); if(had&&document.activeElement!==e) e.focus(); e._sw=false; e._typed=false; e.dispatchEvent(new Event('input',{bubbles:true})); e.dispatchEvent(new Event('change',{bubbles:true})); };
+  // a number field refuses operators, so the first one typed or pasted turns it into a text field until Enter, Tab or a click elsewhere.
+  // A number field hides its caret and selection, so e._typed (digits typed since the field was entered or selected) decides what the operator applies to.
+  const calcStart=(ev,text)=>{const e=ev.target; if(!(e instanceof HTMLInputElement)||e.type!=='number'||!text) return;
+    const sign=text==='+'||text==='-';
+    const op=/[\/*()x×÷]/i.test(text)||/[\d.,)]\s*[+\-]/.test(text)||(sign&&e.value!==''&&e._typed);
+    if(!op) return; const keep=e._typed||(text.length===1&&'*/x×÷'.includes(text.toLowerCase())); if(!toCalc(e)) return;
+    ev.preventDefault(); e.value=(keep?e.value:'')+text.replace(/[x×]/gi,'*').replace(/÷/g,'/'); try{e.setSelectionRange(e.value.length,e.value.length)}catch(x){}
+    e.dispatchEvent(new Event('input',{bubbles:true})); };
+  document.addEventListener('keydown',ev=>{const e=ev.target; if(!(e instanceof HTMLInputElement)) return;
+    if(e.dataset.calc){ if(ev.key==='Enter'){ev.preventDefault(); fromCalc(e);} else if(ev.key==='Escape'){ev.preventDefault(); fromCalc(e,true);} return; }
+    if(e.type!=='number') return;
+    if(ev.metaKey||ev.ctrlKey){ if(ev.key==='a'||ev.key==='A') e._typed=false; return; }
+    if(!ev.altKey&&ev.key.length===1&&'/*()xX×÷+-'.includes(ev.key)) calcStart(ev,ev.key);   // keydown comes before any browser filtering of the character
+  });
+  document.addEventListener('beforeinput',ev=>{ if(ev.inputType==='insertText'||ev.inputType==='insertCompositionText') calcStart(ev,ev.data); });
+  document.addEventListener('paste',ev=>calcStart(ev,((ev.clipboardData&&ev.clipboardData.getData('text'))||'').trim()));
+  document.addEventListener('input',ev=>{const e=ev.target; if(e instanceof HTMLInputElement&&e.type==='number'&&ev.inputType) e._typed=e.value!=='';},true);
+  ['focusin','select','dblclick'].forEach(k=>document.addEventListener(k,ev=>{const e=ev.target; if(e instanceof HTMLInputElement&&e.type==='number') e._typed=false;},true));
+  document.addEventListener('focusout',ev=>{const e=ev.target; if(e instanceof HTMLInputElement&&e.dataset.calc&&!e._sw) setTimeout(()=>{ if(document.activeElement!==e) fromCalc(e); },0);});
+  const money=v=>(v<0?'−':v>0?'+':'')+'$'+Math.abs(v).toFixed(0);
+  const fmt0=v=>(v<0?'−':'')+Math.abs(v).toFixed(0);
+
+  // seeded PRNG + gaussian
+  function rng(seed){let a=seed>>>0||1;return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+  const gauss=r=>{let u=0,v=0;while(u===0)u=r();while(v===0)v=r();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
+
+  let isShort=false, bars=[], cursor=0, playing=false, timer=null;
+  // per-bar state snapshots so Back works: s[i] = state after bar i closes
+  let states=[];
+
+  const PFRAC={25:0.25,33:1/3,50:0.5,67:2/3,75:0.75};
+  const mny=v=>(v<0?'−':v>0?'+':'')+'$'+(Math.abs(v-Math.round(v))<1e-9?Math.abs(v).toFixed(0):Math.abs(v).toFixed(2));
+  // after the partial fills, results blend the closed part (at its level) with the remainder (at x)
+  // levels are dollars per contract; bl() is the position P&L: contracts closed at the partial plus the rest exiting at x
+  const bl=(p,s,x)=>s.partFilled?p.partCt*p.partD+(p.qty-p.partCt)*x:p.qty*x;
+  // whole contracts closed at the partial: nearest to the percentage, halves round up, at least 1 closed and 1 left open
+  const partCtFor=(qty,pct)=>Math.min(Math.max(1,qty-1),Math.max(1,Math.round(qty*(PFRAC[pct]||0.5)+1e-9)));
+  const ptAmt=p=>{const v=p.partCt*p.partD;return mny(Math.abs(v)>=100?Math.round(v):Math.round(v*100)/100)};
+  // return/risk is shown as "x : 1", where x = return ÷ initial risk (r below).
+  // A loss is shown as a multiple of risk, a zero return as break even, and zero risk as a dash.
+  const rrTxt=r=>r.toFixed(2)+' : 1';
+  const rrShow=r=>!isFinite(r)?'—':r<-1e-9?tr('loss of {0} × risk',Math.abs(r).toFixed(2)):r<1e-9?tr('break even'):rrTxt(r);
+  const rrEvt=e=>e.r===undefined||!isFinite(e.r)?'':` <span class="rr">· ${e.r<-1e-9?tr(e.rk==='lock'?'still risks {0} × risk':'loss of {0} × risk',Math.abs(e.r).toFixed(2)):e.r<1e-9?tr(e.rk==='lock'?'locks break even':'realised break even'):tr(e.rk==='lock'?'locks {0}':'realised {0}',rrTxt(e.r))}</span>`;
+  function params(){
+    const tf=num(el.tf,5), vol1=num(el.vol,12), sigma=vol1*Math.sqrt(tf), drift=num(el.drift,0);
+    const tgt0=num(el.tgtD,250), partPct=+el.partTrig.value, partQPct=+el.partQty.value;
+    const qty=Math.max(1,Math.floor(num(el.qty,1))), partCt=partCtFor(qty,partQPct);
+    return {qty,partCt,partOn:el.partOn.checked&&qty>=2,partPct,partQPct,partQ:partCt/qty,partD:tgt0*(PFRAC[partPct]||0.5),tf,vol1,sigma,drift,seed:num(el.seed,7),maxBars:Math.max(10,Math.min(200,num(el.maxBars,60))),
+      stopD:num(el.stopD,250),tgtD:num(el.tgtD,250),beOn:el.beOn.checked,beTrig:num(el.beTrig,100),beOff:num(el.beOff,10),
+      beMode:el.beMode.value,tsOn:el.tsOn.checked,tsTrig:num(el.tsTrig,150),tsStep:Math.max(0.25,num(el.tsStep,50)),dir:isShort?-1:1,start:el.start.value||'09:30'};
+  }
+  function genPath(p){
+    const r=rng(p.seed*7919+p.tf*31); const out=[]; let c=0;
+    for(let i=0;i<p.maxBars;i++){
+      const o=c; c=o+p.drift+gauss(r)*p.sigma;
+      const hi=Math.max(o,c)+Math.abs(gauss(r))*p.sigma*0.5, lo=Math.min(o,c)-Math.abs(gauss(r))*p.sigma*0.5;
+      out.push({o,h:hi,l:lo,c});
+    }
+    return out;
+  }
+  const initState=p=>({best:0,beArmed:false,tsArmed:false,tsStop:null,active:-p.stopD,src:'Initial stop',state:'open',exit:null,partFilled:false,events:[]});
+  // process one bar from a state; returns the new state
+  function stepState(p,s,bar,label){
+    if(s.state!=='open') return {...s,events:[]};
+    const n={...s,events:[]}; const d=p.dir;
+    const fav=d*(d>0?bar.h:bar.l), adv=d*(d>0?bar.l:bar.h), close=d*bar.c;   // in profit $
+    // 1. adverse extreme vs current stop
+    if(adv<=n.active){n.state='stopped';n.exit=n.active;n.events.push({k:'<b>Stopped out</b> by {0} at {1}',a:[n.src,money(n.active)],r:bl(p,n,n.active)/(p.qty*p.stopD),rk:'real'});return n;}
+    // 1b. partial exit: after the stop check (conflicts resolve against you), before the target
+    if(p.partOn&&!n.partFilled&&fav>=p.partD){n.partFilled=true;n.events.push({k:'<b>Partial filled</b> · {0} of {1} contracts closed at {2}, {3} still open',a:[p.partCt,p.qty,mny(Math.round(p.partD*100)/100),p.qty-p.partCt],r:p.partCt*p.partD/(p.qty*p.stopD),rk:'real'});}
+    // 2. favourable extreme vs target
+    if(fav>=p.tgtD){n.state='target';n.exit=p.tgtD;n.best=Math.max(n.best,p.tgtD);n.events.push({k:'<b>Target filled</b> at {0}',a:[money(p.tgtD)],r:bl(p,n,p.tgtD)/(p.qty*p.stopD),rk:'real'});return n;}
+    // 3. arm / move
+    n.best=Math.max(n.best,fav);
+    const beStop=p.beMode==='entry'?p.beOff:p.beTrig+p.beOff;
+    if(p.beOn&&!n.beArmed&&n.best>=p.beTrig){n.beArmed=true;n.events.push({k:'<b>BE armed</b> · stop to {0}',a:[money(beStop)],r:bl(p,n,beStop)/(p.qty*p.stopD),rk:'lock'});}
+    if(p.tsOn&&n.best>=p.tsTrig){
+      const ts=p.tsTrig-p.tsStep+Math.floor((n.best-p.tsTrig)/p.tsStep)*p.tsStep;
+      if(!n.tsArmed){n.tsArmed=true;n.tsStop=ts;n.events.push({k:'<b>Trail armed</b> · stop placed at {0}',a:[money(ts)],r:bl(p,n,ts)/(p.qty*p.stopD),rk:'lock'});}
+      else if(ts>n.tsStop){n.tsStop=ts;n.events.push({k:'<b>Trail stepped</b> · stop now {0}',a:[money(ts)],r:bl(p,n,ts)/(p.qty*p.stopD),rk:'lock'});}
+    }
+    let active=-p.stopD, src='Initial stop';
+    if(n.beArmed&&beStop>active){active=beStop;src='Break even'}
+    if(n.tsArmed&&n.tsStop>active){active=n.tsStop;src='Trailing stop'}
+    n.active=active;n.src=src;
+    // 4. bar closed through a stop that moved during this bar
+    if(close<=n.active&&n.active>s.active){n.state='stopped';n.exit=n.active;n.events.push({k:'<b>Stopped out</b> on close by {0} at {1}',a:[src,money(n.active)],r:bl(p,n,n.active)/(p.qty*p.stopD),rk:'real'});}
+    return n;
+  }
+  function rebuild(){
+    const p=params(); bars=genPath(p); states=[initState(p)];
+    for(let i=0;i<bars.length;i++) states.push(stepState(p,states[i],bars[i]));
+    cursor=Math.min(cursor,bars.length);
+  }
+  function timeAt(p,i){const [h,m]=p.start.split(':').map(Number);const t=h*60+m+i*p.tf;const hh=Math.floor(t/60)%24,mm=t%60;return String(hh).padStart(2,'0')+':'+String(mm).padStart(2,'0')}
+
+  function draw(p,s){
+    const svg=$('chart'); const W=820,H=560,L=64,Rm=120,T=24,B=34; const x0=L,x1=W-Rm; const d=p.dir;
+    const n=Math.max(cursor,1), slots=Math.max(30,n+4), bw=(x1-x0)/slots, cw=Math.max(2,Math.min(12,bw*0.62));
+    const beStop=p.beMode==='entry'?p.beOff:p.beTrig+p.beOff;
+    let lo=-p.stopD, hi=p.tgtD; const pts=[]; // profit-$ range
+    for(let i=0;i<cursor;i++){pts.push(d*bars[i].h,d*bars[i].l)}
+    if(pts.length){lo=Math.min(lo,...pts);hi=Math.max(hi,...pts)}
+    const pad=(hi-lo)*0.08; lo-=pad; hi+=pad;
+    const y=prof=>T+(hi-prof)/(hi-lo)*(H-T-B);               // profit $ -> y (Long: profit up)
+    const yl=d>0?y:prof=>T+(prof-lo)/(hi-lo)*(H-T-B);        // Short: flip so profit draws downward
+    const xi=i=>x0+(i+0.5)*bw;
+    const o=[];
+    // zones
+    const yE=yl(0), yS=yl(s.active), yT=yl(p.tgtD);
+    o.push(`<rect x="${x0}" y="${Math.min(yE,yT)}" width="${x1-x0}" height="${Math.abs(yT-yE)}" fill="var(--target-soft)"/>`);
+    if(s.active<0) o.push(`<rect x="${x0}" y="${Math.min(yE,yS)}" width="${x1-x0}" height="${Math.abs(yS-yE)}" fill="var(--stop-soft)"/>`);
+    else if(s.active>0) o.push(`<rect x="${x0}" y="${Math.min(yE,yS)}" width="${x1-x0}" height="${Math.abs(yS-yE)}" fill="var(--target)" opacity=".18"/>`);
+    // y grid in $
+    const span=hi-lo, stepC=[5,10,20,25,50,100,200,250,500,1000,2000,5000].find(v=>span/v<=9)||10000;
+    for(let v=Math.ceil(lo/stepC)*stepC;v<=hi;v+=stepC){
+      const yy=yl(v); o.push(`<line x1="${x0}" y1="${yy}" x2="${x1}" y2="${yy}" stroke="var(--line-2)" stroke-width="${v===0?1.2:.7}" ${v===0?'':'stroke-dasharray="2 4"'}/>`);
+      o.push(`<text x="${x0-8}" y="${yy+4}" text-anchor="end" font-size="10.5" class="${v===0?'':'mut'}">${money(v)}</text>`);
+    }
+    // x axis times
+    const every=slots>60?10:slots>30?5:2;
+    for(let i=0;i<slots;i+=every){o.push(`<text x="${xi(i)}" y="${H-B+16}" text-anchor="middle" font-size="10" class="mut">${timeAt(p,i)}</text>`);o.push(`<line x1="${xi(i)}" y1="${H-B}" x2="${xi(i)}" y2="${H-B+4}" stroke="var(--line)"/>`);}
+    o.push(`<line x1="${x0}" y1="${H-B}" x2="${x1}" y2="${H-B}" stroke="var(--line)" stroke-width="1.5"/>`);
+    o.push(`<line x1="${x0}" y1="${T}" x2="${x0}" y2="${H-B}" stroke="var(--line)" stroke-width="1.5"/>`);
+    o.push(`<text x="${x0-8}" y="${T-9}" text-anchor="end" font-size="10" class="mut">${tr('$ / CONTRACT')}</text>`);
+    o.push(`<text x="${x1+8}" y="${T-9}" font-size="10" class="mut">${tr('{0} MIN BARS',p.tf)}</text>`);
+    // levels + tags
+    const tags=[]; const lvl=(prof,color,text,dash,w,strong)=>{const yy=yl(prof);o.push(`<line x1="${x0}" y1="${yy}" x2="${x1}" y2="${yy}" stroke="${color}" stroke-width="${w}" ${dash?'stroke-dasharray="6 5"':''} opacity="${strong?1:.7}"/>`);tags.push({y:yy,color,text,strong});};
+    lvl(p.tgtD,'var(--target)',tr('TARGET')+' '+money(p.tgtD),false,2,true);
+    if(s.active>-p.stopD) lvl(-p.stopD,'var(--stop)',tr('INITIAL')+' '+money(-p.stopD),true,1,false);
+    if(p.beOn){lvl(p.beTrig,'var(--be)',`${tr('BE TRIG')} ${money(p.beTrig)}${s.beArmed?' ✓':''}`,true,1.3,s.beArmed); if(!s.beArmed) lvl(beStop,'var(--be)',tr('BE STOP')+' '+money(beStop),false,1,false);}
+    if(p.tsOn){lvl(p.tsTrig,'var(--ts)',`${tr('TRAIL TRIG')} ${money(p.tsTrig)}${s.tsArmed?' ✓':''}`,true,1.3,s.tsArmed); if(!s.tsArmed) lvl(p.tsTrig-p.tsStep,'var(--ts)',tr('TRAIL 1st')+' '+money(p.tsTrig-p.tsStep),false,1,false);}
+    if(p.partOn){lvl(p.partD,'var(--part)',`${tr('PART')} ${p.partCt}× ${ptAmt(p)}${s.partFilled?' ✓':''}`,true,1.3,true);}
+    lvl(0,'var(--fg)',tr('ENTRY'),false,1.6,true);
+    const stopLabel=(s.src==='Initial stop'?tr('STOP'):s.src==='Break even'?tr('STOP·BE'):tr('STOP·TRAIL'))+' '+money(s.active);
+    lvl(s.active,'var(--stop)',stopLabel,false,2.4,true);
+    // stop path over time (stepped)
+    if(cursor>0){let dpath='';for(let i=0;i<cursor;i++){const a=states[i].active;const yy=yl(a);dpath+=(i===0?`M${x0} ${yy}`:` H${xi(i)-bw/2} V${yy}`)+` H${xi(i)+bw/2}`;}o.push(`<path d="${dpath}" fill="none" stroke="var(--stop)" stroke-width="1.6" opacity=".55" stroke-dasharray="3 3"/>`);}
+    // candles (drawn in profit space, flipped for short so they read like price)
+    for(let i=0;i<cursor;i++){
+      const b=bars[i]; const up=b.c>=b.o; const col=up?'var(--up)':'var(--down)';
+      const yh=yl(d*b.h), ylw=yl(d*b.l), yo=yl(d*b.o), yc=yl(d*b.c);
+      o.push(`<line x1="${xi(i)}" y1="${yh}" x2="${xi(i)}" y2="${ylw}" stroke="${col}" stroke-width="1.2"/>`);
+      o.push(`<rect x="${xi(i)-cw/2}" y="${Math.min(yo,yc)}" width="${cw}" height="${Math.max(1,Math.abs(yc-yo))}" fill="${col}" ${up?'opacity=".85"':''}/>`);
+    }
+    // partial fill marker on the bar that filled it
+    if(p.partOn){for(let i=0;i<cursor;i++) if(states[i+1].partFilled&&!states[i].partFilled){o.push(`<circle cx="${xi(i)}" cy="${yl(p.partD)}" r="5" fill="var(--part)" stroke="var(--surface)" stroke-width="2"/>`);break;}}
+    // exit marker
+    if(s.state!=='open'&&cursor>0){const i=cursor-1;const yy=yl(s.exit);o.push(`<circle cx="${xi(i)}" cy="${yy}" r="6" fill="${s.state==='target'?'var(--target)':'var(--stop)'}" stroke="var(--surface)" stroke-width="2"/>`);}
+    // close tag
+    if(cursor>0){const c=d*bars[cursor-1].c;const yy=yl(c);o.push(`<line x1="${xi(cursor-1)}" y1="${yy}" x2="${x1}" y2="${yy}" stroke="var(--price)" stroke-width="1" stroke-dasharray="2 3"/>`);tags.push({y:yy,color:'var(--price)',text:tr('CLOSE')+' '+money(c),strong:true});}
+    // right tags with collision resolution
+    tags.forEach(t=>t.ty=t.y); tags.sort((a,b)=>a.ty-b.ty);
+    for(let i=1;i<tags.length;i++) if(tags[i].ty-tags[i-1].ty<17) tags[i].ty=tags[i-1].ty+17;
+    for(let i=tags.length-1;i>=0;i--){ if(tags[i].ty>H-B-8) tags[i].ty=H-B-8; if(i<tags.length-1&&tags[i+1].ty-tags[i].ty<17) tags[i].ty=tags[i+1].ty-17; }
+    tags.forEach(t=>{o.push(`<rect x="${x1+4}" y="${t.ty-8}" width="${Rm-10}" height="16" rx="3" fill="${t.color}" opacity="${t.strong?.95:.55}"/>`);o.push(`<text x="${x1+9}" y="${t.ty+4}" font-size="9.5" font-weight="600" fill="#fff">${t.text}</text>`);});
+    svg.innerHTML=o.join('');
+  }
+
+  function panels(p,s){
+    const beStop=p.beMode==='entry'?p.beOff:p.beTrig+p.beOff; const d=p.dir;
+    const row=(name,color,prof,cls)=>`<tr class="${cls||''}"><td><span class="dot" style="background:${color}"></span>${name}</td><td>${money(d*prof)}</td><td>${s.partFilled?mny(Math.round(bl(p,s,prof)*100)/100):money(bl(p,s,prof))}</td></tr>`;
+    let h='';
+    h+=row(s.src==='Initial stop'?tr('Stop'):`${tr('Stop')} (${tr(s.src).toLowerCase()})`,'var(--stop)',s.active,'act');
+    if(s.active>-p.stopD) h+=row(tr('Initial stop'),'var(--stop)',-p.stopD,'dim');
+    h+=row(tr('Entry'),'var(--fg)',0); h+=row(tr('Target'),'var(--target)',p.tgtD);
+    if(p.beOn){h+=row(tr('BE trigger'),'var(--be)',p.beTrig,s.beArmed?'':'dim'); if(s.src!=='Break even') h+=row(tr('BE stop'),'var(--be)',beStop,s.beArmed?'':'dim');}
+    if(p.tsOn){h+=row(tr('Trail trigger'),'var(--ts)',p.tsTrig,s.tsArmed?'':'dim'); if(s.src!=='Trailing stop') h+=row(s.tsArmed?tr('Trail stop'):tr('Trail stop (first)'),'var(--ts)',s.tsArmed?s.tsStop:p.tsTrig-p.tsStep,s.tsArmed?'':'dim');}
+    if(p.partOn) h+=`<tr class="${s.partFilled?'':'dim'}"><td><span class="dot" style="background:var(--part)"></span>${tr('Partial')} · ${p.partCt} ct</td><td>${mny(Math.round(d*p.partD*100)/100)}</td><td>${mny(Math.round(p.partCt*p.partD*100)/100)}</td></tr>`;
+    const close=cursor>0?d*bars[cursor-1].c:0; h+=row(tr('Close'),'var(--price)',close);
+    const inc=s.partFilled?` (${tr('incl. partial')})`:''; const partTxt=' '+(p.partOn?(s.partFilled?tr('Partial filled.'):tr('Partial fills at {0}.',mny(Math.round(p.partD*100)/100))):tr('Partial off.'));
+    $('rows').innerHTML=h;
+    const pos=$('pos'); pos.className='panel pos '+s.state; const side=tr(isShort?'Short':'Long');
+    const mins=cursor*p.tf, tstr=mins>=60?`${Math.floor(mins/60)}h ${mins%60}m`:`${mins}m`;
+    if(s.state==='target'){$('stState').textContent=tr('Target filled');$('stBig').innerHTML=`${mny(bl(p,s,p.tgtD))}<small>${tr('realised')}${inc}</small>`;$('stSub').textContent=tr('{0}. Target reached at {1}, after {2}.',side,timeAt(p,cursor-1),tstr);}
+    else if(s.state==='stopped'){$('stState').textContent=tr('Stopped out');$('stBig').innerHTML=`${mny(bl(p,s,s.exit))}<small>${tr('realised')}${inc}</small>`;$('stSub').textContent=tr('{0}, exited by {1} at {2}, after {3}.',side,tr(s.src).toLowerCase(),timeAt(p,cursor-1),tstr);}
+    else{$('stState').textContent=tr('Open · {0}',side);$('stBig').innerHTML=`${s.partFilled?mny(Math.round(bl(p,s,close)*100)/100):money(bl(p,s,close))}<small>${tr('unrealised')}${inc}</small>`;$('stSub').textContent=tr('{0} of {1} bars.',cursor,bars.length)+' '+(p.beOn?(s.beArmed?tr('BE armed.'):tr('BE arms at {0}.',money(p.beTrig))):tr('BE off.'))+' '+(p.tsOn?(s.tsArmed?tr('Trail armed.'):tr('Trail arms at {0}.',money(p.tsTrig))):tr('Trail off.'))+partTxt;}
+    $('tStop').innerHTML=money(s.active); $('tSrc').textContent=tr(s.src); $('tBest').innerHTML=money(s.best); $('tTime').innerHTML=`${tstr}<small>${tr('{0} bars',cursor)}</small>`;
+    // log from state events up to cursor
+    const items=[]; for(let i=1;i<=cursor;i++) states[i].events.forEach(e=>items.push({t:timeAt(p,i-1),m:tr(e.k,...e.a.map(v=>typeof v==='string'&&PT[v]!==undefined?tr(v).toLowerCase():v))+rrEvt(e)}));
+    {const c=p.partOn?p.partCt:0, tg=c*p.partD+(p.qty-c)*p.tgtD, rk=p.qty*p.stopD;
+     $('tradeLine').innerHTML=`${tr('Risk')} <b>${mny(Math.round(-rk*100)/100)}</b> · ${tr('Return at target')} <b>${mny(Math.round(tg*100)/100)}</b> · ${tr('Return / Risk at target')} <b>${rrShow(tg/rk)}</b>`;
+     simRR=bl(p,s,s.state==='target'?p.tgtD:s.state==='stopped'?s.exit:s.active)/rk; $('tRRnow').innerHTML=`${rrShow(simRR)}<small>${tr(s.state==='open'?'at the stop':'realised')}</small>`; $('tRRtgt').textContent=rrShow(tg/rk);}
+    $('log').innerHTML=items.length?items.reverse().map(e=>`<li><span class="t">${e.t}</span><span class="m">${e.m}</span></li>`).join(''):`<li class="empty">${tr('Press Play or Step to advance the bars.')}</li>`;
+    $('logCount').textContent=items.length?tr(items.length>1?'{0} events':'{0} event',items.length):'';
+  }
+
+  function render(){
+    const p=params(); const e=$('err');
+    if(p.stopD<=0||p.tgtD<=0){e.textContent=tr('Stop and Target must be positive dollar amounts.');return} e.textContent='';
+    const s=states[cursor];
+    $('chipTf').textContent=p.tf+' min'; $('chipVol').textContent='$'+p.sigma.toFixed(0);
+    $('derive').innerHTML=tr('bar σ = {0} × √{1} = <b>${2}</b><br>typical bar range ≈ <b>${3}</b> · session <b>{4} bars = {5} min</b>',p.vol1,p.tf,p.sigma.toFixed(1),(p.sigma*1.5).toFixed(0),p.maxBars,p.maxBars*p.tf);
+    $('refBE').innerHTML=(p.beMode==='entry'?tr('BE stop = Entry + BE Offset'):tr('BE stop = Entry + BE Trigger + BE Offset'))+'<br>'+tr('Trailing stop = Trigger − Step, then steps every Step $');
+    $('clock').textContent=cursor>0?timeAt(p,cursor-1):p.start; $('barInfo').textContent=cursor>0?tr('bar {0}/{1} · O {2} H {3} L {4} C {5}',cursor,bars.length,money(p.dir*bars[cursor-1].o),money(p.dir*bars[cursor-1].h),money(p.dir*bars[cursor-1].l),money(p.dir*bars[cursor-1].c)):tr('no bars yet');
+    $('secBE').classList.toggle('disabled',!p.beOn); $('secTS').classList.toggle('disabled',!p.tsOn); $('secPart').classList.toggle('disabled',!p.partOn); {const lock=p.qty<2; el.partOn.disabled=lock; el.partTrig.disabled=lock; el.partQty.disabled=lock; $('partNote').classList.toggle('hidden',!lock);} $('thPnl').textContent=tr('P&L $')+(p.qty>1?` (${p.qty}×)`:'');
+    $('segLong').setAttribute('aria-pressed',String(!isShort)); $('segShort').setAttribute('aria-pressed',String(isShort));
+    $('step').disabled=cursor>=bars.length||s.state!=='open'; $('back').disabled=cursor===0; $('play').textContent=tr(playing?'❚❚ Pause':'▶ Play');
+    if(mode==='plan'){const pc=planCalc(p);drawPlan(p,pc);planPanels(p,pc);$('barInfo').textContent='';}else{draw(p,s);panels(p,s);}
+  }
+  function setLang(l){lang=l;try{localStorage.setItem('bets-lang',l)}catch(e){} i18nStatic(); applyTheme(root.getAttribute('data-theme')||null); render(); drawSaved(); if(wrDlg.open) drawWR();}
+  function stop(){playing=false;if(timer){clearInterval(timer);timer=null}}
+  function tick(){ if(cursor>=bars.length||states[cursor].state!=='open'){stop();render();return} cursor++; render(); }
+
+  // ---- planner (inverse mode) ----
+  let mode='sim', dragKey=null, simRR=NaN;   // simRR: the simulator's Return / Risk at the working stop, or realised
+  const pl={S:$('plS'),beOn:$('plBeOn'),tsOn:$('plTsOn'),beTrig:$('plBeTrig'),beOff:$('plBeOff'),tsTrig:$('plTsTrig'),tsStep:$('plTsStep')};
+  const PL_DEF={S:100,beTrig:50,beOff:0,tsTrig:200,tsStep:100};
+  const q4=v=>Math.round(v*4)/4;
+  const plv=k=>num(pl[k],PL_DEF[k]);
+  const plSet=(k,v)=>{if(!pl[k].dataset.calc)pl[k].value=q4(v)};
+  // keep the linked values consistent after one changes; the desired stop is the goal
+  function plLink(changed){
+    const be=pl.beOn.checked, ts=pl.tsOn.checked;
+    // break even alone: the offset is the desired stop and the trigger must sit beyond it
+    const beOnly=()=>{ plSet('beOff',plv('S')); if(plv('beTrig')<=plv('S')) plSet('beTrig',plv('S')+plv('tsStep')); };
+    if(changed==='S'){ plSet('tsTrig',plv('S')+plv('tsStep')); if(be&&!ts) beOnly(); }
+    else if(changed==='tsTrig'){ plSet('tsStep',plv('tsTrig')-plv('S')); }
+    else if(changed==='tsStep'){ plSet('tsTrig',plv('S')+plv('tsStep')); }
+    else if(changed==='beOff'){ if(be&&!ts){ plSet('S',plv('beOff')); plSet('tsTrig',plv('S')+plv('tsStep')); beOnly(); } }
+    else if(changed==='beOn'||changed==='tsOn'){
+      plSet('tsTrig',plv('S')+plv('tsStep'));
+      if(be&&!ts) beOnly();
+      if(be&&ts){ if(plv('beOff')>=plv('S')) plSet('beOff',0); if(plv('beTrig')>=plv('tsTrig')||plv('beTrig')<=plv('beOff')) plSet('beTrig',(plv('beOff')+plv('tsTrig'))/2); }
+    }
+  }
+  function planCalc(p){
+    const S=plv('S'), beOn=pl.beOn.checked, tsOn=pl.tsOn.checked, comb=beOn&&tsOn;
+    const beTrig=plv('beTrig'), beOff=comb?plv('beOff'):S, tsTrig=plv('tsTrig'), tsStep=plv('tsStep'); const issues=[];
+    if(S<-p.stopD) issues.push(tr('The desired stop is beyond the initial stop.'));
+    if(beOn){ if(beOff<0) issues.push(tr('Not reachable with break even: the offset would be negative.')); if(!(beTrig>beOff)) issues.push(tr('The BE trigger must be beyond its own offset.')); if(beTrig>=p.tgtD-1e-9) issues.push(tr('The BE trigger is at or beyond the target, so the trade would already be closed.')); }
+    if(tsOn){ if(tsStep<0.25-1e-9) issues.push(tr('The step must be at least $0.25.')); if(tsTrig>=p.tgtD-1e-9) issues.push(tr('The trail trigger is at or beyond the target, so the trade would already be closed.')); }
+    if(comb){ if(!(beTrig<tsTrig)) issues.push(tr('The BE trigger must be below the trail trigger so BE arms first.')); if(!(beOff<S)) issues.push(tr('The BE offset must be below the desired stop, otherwise the trail adds nothing.')); }
+    return {S,beOn,tsOn,comb,beTrig,beOff,tsTrig,tsStep,issues,ok:!issues.length};
+  }
+  function drawPlan(p,pc){
+    const svg=$('chart'); const W=820,H=560,L=64,Rm=120,T=24,B=22; const x0=L,x1=W-Rm; const d=p.dir;
+    let lo=Math.min(-p.stopD,pc.S,pc.comb?pc.beOff:0), hi=Math.max(p.tgtD,pc.beOn?pc.beTrig:0,pc.tsOn?pc.tsTrig:0); const pad=(hi-lo)*0.08; lo-=pad; hi+=pad;
+    const yl=d>0?(v=>T+(hi-v)/(hi-lo)*(H-T-B)):(v=>T+(v-lo)/(hi-lo)*(H-T-B));
+    svg.dataset.lo=lo; svg.dataset.hi=hi; svg.dataset.t=T; svg.dataset.b=B; svg.dataset.h=H;
+    const o=[]; const yE=yl(0), yS0=yl(-p.stopD), yT=yl(p.tgtD), yS=yl(pc.S);
+    o.push(`<rect x="${x0}" y="${Math.min(yE,yT)}" width="${x1-x0}" height="${Math.abs(yT-yE)}" fill="var(--target-soft)"/>`);
+    o.push(`<rect x="${x0}" y="${Math.min(yE,yS0)}" width="${x1-x0}" height="${Math.abs(yS0-yE)}" fill="var(--stop-soft)"/>`);
+    if(pc.S>0) o.push(`<rect x="${x0}" y="${Math.min(yE,yS)}" width="${x1-x0}" height="${Math.abs(yS-yE)}" fill="var(--target)" opacity=".18"/>`);
+    const span=hi-lo, stepC=[5,10,20,25,50,100,200,250,500,1000,2000,5000].find(v=>span/v<=9)||10000;
+    for(let v=Math.ceil(lo/stepC)*stepC;v<=hi;v+=stepC){const yy=yl(v);o.push(`<line x1="${x0}" y1="${yy}" x2="${x1}" y2="${yy}" stroke="var(--line-2)" stroke-width="${v===0?1.2:.7}" ${v===0?'':'stroke-dasharray="2 4"'}/>`);o.push(`<text x="${x0-8}" y="${yy+4}" text-anchor="end" font-size="10.5" class="${v===0?'':'mut'}">${money(v)}</text>`);}
+    o.push(`<line x1="${x0}" y1="${T}" x2="${x0}" y2="${H-B}" stroke="var(--line)" stroke-width="1.5"/>`);
+    o.push(`<text x="${x0-8}" y="${T-9}" text-anchor="end" font-size="10" class="mut">${tr('$ / CONTRACT')}</text>`);
+    const tags=[]; const lvl=(prof,color,text,dash,w,strong)=>{const yy=yl(prof);o.push(`<line x1="${x0}" y1="${yy}" x2="${x1}" y2="${yy}" stroke="${color}" stroke-width="${w}" ${dash?'stroke-dasharray="6 5"':''} opacity="${strong?1:.7}"/>`);tags.push({y:yy,color,text,strong});};
+    lvl(-p.stopD,'var(--stop)',tr('STOP')+' '+mny(-p.stopD),false,1.6,true);
+    lvl(p.tgtD,'var(--target)',tr('TARGET')+' '+mny(p.tgtD),false,2,true);
+    if(pc.beOn){lvl(pc.beTrig,'var(--be)',tr('BE TRIG')+' '+mny(pc.beTrig),true,1.4,true); if(pc.comb) lvl(pc.beOff,'var(--be)',tr('BE STOP')+' '+mny(pc.beOff),false,1.6,true);}
+    if(pc.tsOn) lvl(pc.tsTrig,'var(--ts)',tr('TRAIL TRIG')+' '+mny(pc.tsTrig),true,1.6,true);
+    if(p.partOn) lvl(p.partD,'var(--part)',`${tr('PART')} ${p.partCt}× ${ptAmt(p)}`,true,1.3,true);
+    lvl(0,'var(--fg)',tr('ENTRY'),false,1.6,true);
+    lvl(pc.S,'var(--stop)',tr('DESIRED STOP')+' '+mny(pc.S),false,3.2,true);
+    tags.forEach(t=>t.ty=t.y); tags.sort((a,b)=>a.ty-b.ty);
+    for(let i=1;i<tags.length;i++) if(tags[i].ty-tags[i-1].ty<17) tags[i].ty=tags[i-1].ty+17;
+    for(let i=tags.length-1;i>=0;i--){ if(tags[i].ty>H-B-8) tags[i].ty=H-B-8; if(i<tags.length-1&&tags[i+1].ty-tags[i].ty<17) tags[i].ty=tags[i+1].ty-17; }
+    tags.forEach(t=>{o.push(`<rect x="${x1+4}" y="${t.ty-8}" width="${Rm-10}" height="16" rx="3" fill="${t.color}" opacity="${t.strong?.95:.55}"/>`);o.push(`<text x="${x1+9}" y="${t.ty+4}" font-size="9.5" font-weight="600" fill="#fff">${t.text}</text>`);});
+    const hd=(v,c)=>o.push(`<circle cx="${x0}" cy="${yl(v)}" r="6.5" fill="${c}" stroke="var(--surface)" stroke-width="2"/>`);
+    if(pc.beOn) hd(pc.beTrig,'var(--be)'); if(pc.tsOn) hd(pc.tsTrig,'var(--ts)'); hd(pc.S,'var(--stop)');
+    svg.innerHTML=o.join('');
+  }
+  // ---- dollar goal: position dollars locked once the stop sits at S and (if on) the partial has filled ----
+  const plGoal=$('plGoal'); const r2=v=>Math.round(v*100)/100; let goalTyped=null, lastPc=null;   // goalTyped: the goal as typed; cleared when the stop is changed some other way
+  const ceil4=v=>Math.ceil(v*4-1e-6)/4;
+  const lockFor=(p,N,c,S)=>c*p.partD+(N-c)*S;
+  const lockUsd=(p,S)=>lockFor(p,p.qty,p.partOn?p.partCt:0,S);
+  // first $0.25 stop, at or above entry, that locks at least G with N contracts of which c close at the partial
+  const needStop=(p,G,N,c)=>Math.max(0,ceil4((G-c*p.partD)/(N-c)));
+  plGoal.addEventListener('input',()=>{const p=params(), g=num(plGoal,NaN); if(!isNaN(g)){goalTyped=g; plSet('S',needStop(p,g,p.qty,p.partOn?p.partCt:0)); plLink('S');} render();});
+  plGoal.addEventListener('change',render);
+  const plRR=$('plRR');
+  // accepts x as a plain number, or return over risk as a fraction such as "1/2" (= 0.5) or "2:1" (= 2); comma or dot decimals. Returns x.
+  const parseRR=t=>{t=String(t).trim().replace(/,/g,'.'); const f=t.match(/^(\d*\.?\d+)\s*[\/:]\s*(\d*\.?\d+)$/); if(f){const b=parseFloat(f[2]); return b>0?parseFloat(f[1])/b:NaN;} const v=calc(t); return v>=0?v:NaN;};
+  const riskUsd=p=>p.qty*p.stopD;
+  plRR.addEventListener('input',()=>{const p=params(), x=parseRR(plRR.value); if(x>=0&&isFinite(x)&&riskUsd(p)>0){goalTyped=x*riskUsd(p); plSet('S',needStop(p,goalTyped,p.qty,p.partOn?p.partCt:0)); plLink('S');} render();});
+  plRR.addEventListener('change',render);
+  // one row per contract count; the partial is re-derived for each count because its whole-contract rounding depends on it
+  function contractOptions(p,G){
+    const wantPart=el.partOn.checked, tsOn=pl.tsOn.checked, beOn=pl.beOn.checked, rows=[];
+    for(let N=1;N<=20;N++){
+      const c=wantPart&&N>=2?partCtFor(N,p.partQPct):0, S=needStop(p,G,N,c);
+      // break even alone: its trigger is free, so use the current one if it is usable, else the closest valid one
+      const bt=plv('beTrig'), trig=tsOn?S+plv('tsStep'):(beOn&&bt>S&&bt<p.tgtD-1e-9)?bt:S+0.25;
+      // with both rules on, break even must still arm first and sit below the stop the trail delivers
+      const beOk=!(tsOn&&beOn)||(bt<trig&&plv('beOff')<S&&bt>plv('beOff')&&plv('beOff')>=0);
+      rows.push({N,c,S,trig,ok:trig<p.tgtD-1e-9&&beOk,lock:lockFor(p,N,c,S),tgt:lockFor(p,N,c,p.tgtD),risk:N*p.stopD});
+    }
+    return rows;
+  }
+  // the suggestion rule lives here: fewest contracts whose plan is valid, because every extra contract adds initial risk
+  const suggestIndex=rows=>rows.findIndex(o=>o.ok);
+  function goalCard(p,pc){
+    const L=lockUsd(p,pc.S), dm=v=>mny(r2(v));
+    if(document.activeElement!==plRR) plRR.value=(riskUsd(p)>0&&L>=-1e-9)?+(Math.max(0,L)/riskUsd(p)).toFixed(2):'';
+    if(document.activeElement!==plGoal) plGoal.value=r2(L);
+    const trig=pc.tsOn?pc.tsTrig:pc.beOn?pc.beTrig:null; let note='';
+    if(goalTyped!==null&&Math.abs(goalTyped-L)>0.005&&Math.abs(pc.S-needStop(p,goalTyped,p.qty,p.partOn?p.partCt:0))<1e-9) note+=`<p>${tr('The first $0.25 stop that locks at least {0} is {1}.',dm(goalTyped),mny(pc.S))}</p>`;
+    if(p.partOn&&trig!==null&&trig<p.partD-1e-9) note+=`<p>${tr('Until the partial fills at {0}, the stop alone locks {1}.',dm(p.partD),dm(p.qty*pc.S))}</p>`;
+    const G=goalTyped!==null?goalTyped:L; let table='';
+    if(G>0){
+      const opts=contractOptions(p,G), fi=suggestIndex(opts);
+      table=`<h4 style="margin-top:14px">${tr('Contracts for a goal of {0}',dm(G))}</h4>`;
+      if(fi<0) table+=`<div class="bad">${tr('No contract count up to 20 can lock this with the current target, step and break-even settings.')}</div>`;
+      else{
+        const a=Math.max(0,fi-2), b=Math.min(opts.length,fi+3);
+        table+=`<table class="opt"><thead><tr><th>${tr('Contracts')}</th><th>${tr('Stop')}</th><th>${tr('Locks')}</th><th>${tr('At target')}</th><th>${tr('Risk')}</th></tr></thead><tbody>`
+          +opts.slice(a,b).map((o,i)=>`<tr class="${o.ok?'':'no'}${a+i===fi?' best':''}"${o.ok?` data-n="${o.N}" data-s="${o.S}" tabindex="0" role="button"`:''} title="${o.ok?tr('Stop reaches {0} when price hits {1}. Click to use {2} contracts.',mny(o.S),mny(o.trig),o.N):tr('Would need the stop at {0} with its trigger at {1}, which the target or the break-even settings rule out.',mny(o.S),mny(o.trig))}"><td>${o.N}${o.c?` <small>${tr('({0} at partial)',o.c)}</small>`:''}${a+i===fi?` <em>${tr('suggested')}</em>`:''}</td><td>${mny(o.S)}</td><td>${o.ok?dm(o.lock):'—'}</td><td>${o.ok?dm(o.tgt):'—'}</td><td>${dm(-o.risk)}</td></tr>`).join('')
+          +`</tbody></table><p>${tr('Suggested: the fewest contracts that lock the goal with the trigger before the target. Click a row to use it.')}</p>`;
+      }
+    }
+    return `<div class="pcard"><h4>${tr('Dollar outcome')}</h4><div class="kv"><span>${tr('Locked in at the desired stop')}</span><b>${dm(L)}</b><span>${tr('At target')}</span><b>${dm(lockUsd(p,p.tgtD))}</b><span>${tr('Initial risk')}</span><b>${dm(-riskUsd(p))}</b><span>${tr('Return / Risk locked at the desired stop')}</span><b>${rrShow(L/riskUsd(p))}</b><span>${tr('Return / Risk at target')}</span><b>${rrShow(lockUsd(p,p.tgtD)/riskUsd(p))}</b></div>${note}${table}</div>`;
+  }
+  // a row click changes Contracts, so the cached per-bar states are rebuilt (restart) just as when the field is edited
+  const useRow=row=>{el.qty.value=row.dataset.n; const S=+row.dataset.s; plSet('S',S); plLink('S'); if(pl.beOn.checked&&!pl.tsOn.checked&&!(plv('beTrig')>S&&plv('beTrig')<num(el.tgtD,250)-1e-9)) plSet('beTrig',S+0.25); restart();};
+  $('planOut').addEventListener('click',e=>{const row=e.target.closest('tr[data-n]'); if(row){useRow(row);return;} if(e.target.closest('[data-apply]')&&lastPc) applyPlan(lastPc);});
+  $('planOut').addEventListener('keydown',e=>{const row=e.target.closest('tr[data-n]'); if(row&&(e.key==='Enter'||e.key===' ')){e.preventDefault();useRow(row);}});
+  function planPanels(p,pc){
+    const d=p.dir, out=$('planOut'); let h='';
+    $('plBeFields').classList.toggle('hidden',!pc.beOn); $('plTsFields').classList.toggle('hidden',!pc.tsOn);
+    if(!pc.beOn&&!pc.tsOn) h=`<div class="pcard"><p>${tr('Turn on Break even, Trailing stop or both to get a plan.')}</p><p>${tr('With both off, the plan is the plain stop and target.')}</p><button type="button" class="btn" data-apply="1">${tr('Apply to simulator')}</button></div>`;
+    else {
+      const title=pc.comb?tr('Combined plan'):pc.beOn?tr('Break even only'):tr('Trailing stop only');
+      let kv='';
+      if(pc.beOn) kv+=`<span>${tr('BE trigger')}</span><b>${mny(pc.beTrig)}</b><span>${tr('BE offset')}</span><b>${mny(pc.beOff)}</b>`;
+      if(pc.tsOn) kv+=`<span>${tr('Trail trigger')}</span><b>${mny(pc.tsTrig)}</b><span>${tr('Trail step')}</span><b>${mny(pc.tsStep)}</b>`;
+      let sent='';
+      if(pc.ok) sent=pc.comb?tr('At {0} the stop moves to {1}. At {2} it moves to {3}{4}, then advances every {5}.',mny(pc.beTrig),mny(pc.beOff),mny(pc.tsTrig),mny(pc.S),'',mny(pc.tsStep))
+        :pc.beOn?tr('At {0} the stop moves to {1}{2}.',mny(pc.beTrig),mny(pc.S),'')
+        :tr('At {0} the stop is placed at {1}{2}, then advances every {3}.',mny(pc.tsTrig),mny(pc.S),'',mny(pc.tsStep));
+      h=`<div class="pcard"><h4>${title}</h4><div class="kv">${kv}</div>${pc.issues.length?`<div class="bad">${pc.issues.join('<br>')}</div>`:''}${pc.ok?`<p>${sent}</p><button type="button" class="btn" data-apply="1">${tr('Apply to simulator')}</button>`:''}</div>`;
+    }
+    h=goalCard(p,pc)+h;
+    lastPc=pc; if(out._h!==h){out.innerHTML=h; out._h=h;}
+    const row=(name,color,prof,cls)=>`<tr class="${cls||''}"><td><span class="dot" style="background:${color}"></span>${name}</td><td>${mny(d*prof)}</td><td>${mny(Math.round(p.qty*prof*100)/100)}</td></tr>`;
+    let r=row(tr('Desired stop'),'var(--stop)',pc.S,'act');
+    if(pc.beOn) r+=row(tr('BE trigger'),'var(--be)',pc.beTrig,'act'); if(pc.comb) r+=row(tr('BE stop'),'var(--be)',pc.beOff);
+    if(pc.tsOn) r+=row(tr('Trail trigger'),'var(--ts)',pc.tsTrig,'act');
+    if(p.partOn) r+=`<tr class=""><td><span class="dot" style="background:var(--part)"></span>${tr('Partial')} · ${p.partCt} ct</td><td>${mny(Math.round(d*p.partD*100)/100)}</td><td>${mny(Math.round(p.partCt*p.partD*100)/100)}</td></tr>`;
+    r+=row(tr('Entry'),'var(--fg)',0)+row(tr('Target'),'var(--target)',p.tgtD)+row(tr('Initial stop'),'var(--stop)',-p.stopD,'dim');
+    $('rows').innerHTML=r;
+  }
+  function applyPlan(pc){
+    if(pc.beOn){el.beTrig.value=pc.beTrig;el.beOff.value=pc.beOff;el.beMode.value='entry';}
+    if(pc.tsOn){el.tsTrig.value=pc.tsTrig;el.tsStep.value=pc.tsStep;}
+    el.beOn.checked=pc.beOn; el.tsOn.checked=pc.tsOn;
+    setMode('sim'); restart();
+  }
+  function setMode(x){mode=x;document.body.classList.toggle('plan',x==='plan');$('modeSim').setAttribute('aria-pressed',String(x==='sim'));$('modePlan').setAttribute('aria-pressed',String(x==='plan'));}
+  $('modeSim').addEventListener('click',()=>{setMode('sim');render()}); $('modePlan').addEventListener('click',()=>{stop();setMode('plan');render()});
+  ['S','beTrig','beOff','tsTrig','tsStep'].forEach(k=>pl[k].addEventListener('input',()=>{if(k==='S'||k==='beOff')goalTyped=null;plLink(k);render()}));
+  ['beOn','tsOn'].forEach(k=>pl[k].addEventListener('change',()=>{plLink(k);render()}));
+  $('plReset').addEventListener('click',()=>{Object.keys(PL_DEF).forEach(k=>pl[k].value=PL_DEF[k]);pl.beOn.checked=false;pl.tsOn.checked=false;goalTyped=null;render()});
+  (()=>{const svg=$('chart'); const fromPointer=ev=>{ if(mode!=='plan') return; const r=svg.getBoundingClientRect(); const H=+svg.dataset.h,T=+svg.dataset.t,B=+svg.dataset.b,lo=+svg.dataset.lo,hi=+svg.dataset.hi; const yy=(ev.clientY-r.top)/r.height*H; const d=isShort?-1:1; const v0=d>0?hi-(yy-T)/(H-T-B)*(hi-lo):lo+(yy-T)/(H-T-B)*(hi-lo); const prof=Math.round(v0);
+      if(dragKey===null){const c=[['S',plv('S')]]; if(pl.beOn.checked)c.push(['beTrig',plv('beTrig')]); if(pl.tsOn.checked)c.push(['tsTrig',plv('tsTrig')]); c.sort((a,b)=>Math.abs(a[1]-prof)-Math.abs(b[1]-prof)); dragKey=c[0][0];} const v=Math.min(num(el.tgtD,250),Math.max(-num(el.stopD,250),prof)); if(dragKey==='S')goalTyped=null; plSet(dragKey,v); plLink(dragKey); render(); };
+    svg.addEventListener('pointerdown',ev=>{if(mode!=='plan')return;dragging=true;svg.setPointerCapture(ev.pointerId);fromPointer(ev)});
+    svg.addEventListener('pointermove',ev=>{if(dragging)fromPointer(ev)});
+    svg.addEventListener('pointerup',()=>{dragging=false;dragKey=null}); svg.addEventListener('pointercancel',()=>{dragging=false;dragKey=null});})();
+  function restart(){stop();cursor=0;rebuild();render()}
+  ids.forEach(i=>{el[i].addEventListener('input',restart);el[i].addEventListener('change',restart)});
+  $('segLong').addEventListener('click',()=>{isShort=false;restart()}); $('segShort').addEventListener('click',()=>{isShort=true;restart()});
+  $('step').addEventListener('click',()=>{stop();tick()});
+  $('back').addEventListener('click',()=>{stop();if(cursor>0)cursor--;render()});
+  $('reset').addEventListener('click',()=>{stop();cursor=0;render()});
+  $('newPath').addEventListener('click',()=>{el.seed.value=Math.floor(Math.random()*9999)+1;restart()});
+  $('play').addEventListener('click',()=>{ if(playing){stop();render();return} if(cursor>=bars.length||states[cursor].state!=='open'){cursor=0} playing=true; const ms=1200/num($('speed'),4); timer=setInterval(tick,ms); render(); });
+  $('speed').addEventListener('input',()=>{if(playing){clearInterval(timer);timer=setInterval(tick,1200/num($('speed'),4))}});
+  // ---- saved plans: the planner values plus the settings they depend on, kept in this browser ----
+  const SV_KEY='bets-plans-temporal', SV_IDS=["qty", "stopD", "tgtD", "partOn", "partTrig", "partQty"], SV_PL=['S','beOn','tsOn','beTrig','beOff','tsTrig','tsStep'];
+  let plans=[], svDel=-1, svMsg='', svStore=true;
+  try{const x=JSON.parse(localStorage.getItem(SV_KEY)||'[]'); if(Array.isArray(x)) plans=x.filter(p=>p&&typeof p.name==='string'&&p.v);}catch(e){svStore=false}
+  const svEsc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const svGet=e=>e.type==='checkbox'?e.checked:e.value, svPut=(e,v)=>{if(v===undefined)return; if(e.type==='checkbox')e.checked=!!v; else e.value=v;};
+  const svWrite=()=>{try{localStorage.setItem(SV_KEY,JSON.stringify(plans)); svStore=true;}catch(e){svStore=false}};
+  const svRules=v=>[v.pl_beOn&&'BE',v.pl_tsOn&&'TS',v.partOn&&+v.qty>=2&&tr('partial')].filter(Boolean).join(' + ')||'—';
+  const svSummary=v=>`${v.qty}× · ${tr('Stop')} $${v.stopD} · ${tr('Target')} $${v.tgtD} · ${svRules(v)} → $${v.pl_S}`;
+  function drawSaved(){
+    $('planName').placeholder=tr('Plan name');
+    $('planMsg').textContent=svMsg||(svStore?'':tr('This browser is not storing saved plans, so they will be gone when the page closes.'));
+    $('planList').innerHTML=plans.length?plans.map((p,i)=>`<div class="sv"><button type="button" class="svn" data-load="${i}" title="${tr('Load this plan')}"><b>${svEsc(p.name)}</b><small>${svEsc(svSummary(p.v))}</small></button><button type="button" class="svx${svDel===i?' sure':''}" data-del="${i}" title="${tr('Delete this plan')}">${svDel===i?tr('Delete?'):'✕'}</button></div>`).join(''):`<p class="svmsg">${tr('No saved plans yet.')}</p>`;
+  }
+  function savePlan(){
+    document.querySelectorAll('input[data-calc]').forEach(e=>fromCalc(e));
+    const name=$('planName').value.trim(); svDel=-1;
+    if(!name){svMsg=tr('Type a name first.'); drawSaved(); $('planName').focus(); return;}
+    const v={}; SV_IDS.forEach(i=>v[i]=svGet(el[i])); SV_PL.forEach(k=>v['pl_'+k]=svGet(pl[k]));
+    const at=plans.findIndex(p=>p.name.toLowerCase()===name.toLowerCase());
+    if(at>=0) plans[at]={name,v}; else plans.push({name,v});
+    svWrite(); svMsg=tr(at>=0?'Updated “{0}”.':'Saved “{0}”.',name); drawSaved();
+  }
+  function loadPlan(i){
+    const p=plans[i]; if(!p) return;
+    SV_IDS.forEach(k=>svPut(el[k],p.v[k])); SV_PL.forEach(k=>svPut(pl[k],p.v['pl_'+k]));
+    goalTyped=null; svDel=-1; $('planName').value=p.name; svMsg=tr('Loaded “{0}”.',p.name); restart(); drawSaved();
+  }
+  $('planSave').addEventListener('click',savePlan);
+  $('planName').addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault(); savePlan();}});
+  $('planList').addEventListener('click',ev=>{const b=ev.target.closest('button'); if(!b) return;
+    if(b.dataset.load!==undefined){loadPlan(+b.dataset.load); return;}
+    const i=+b.dataset.del; if(svDel!==i){svDel=i; svMsg=''; drawSaved(); return;}
+    const gone=plans.splice(i,1)[0]; svDel=-1; svWrite(); svMsg=tr('Deleted “{0}”.',gone.name); drawSaved();
+  });
+  // ---- win rate × payoff popup: break-even win rate = 1 / (1 + payoff); expectancy in R = w·p − (1 − w) ----
+  const wrPayoff=()=>{const p=params(), r=riskUsd(p), c=p.partOn?p.partCt:0; if(!(r>0)) return {tgt:NaN,lock:NaN,now:NaN}; const at=S=>lockFor(p,p.qty,c,S)/r; if(mode!=='sim') return {tgt:at(p.tgtD),lock:at(plv('S')),now:NaN};
+    const ls=[]; if(p.beOn) ls.push(p.beMode==='entry'?p.beOff:p.beTrig+p.beOff); if(p.tsOn) ls.push(p.tsTrig-p.tsStep);
+    return {tgt:at(p.tgtD),lock:ls.length?at(Math.max(...ls)):NaN,now:simRR,sim:true};};
+  const wrBE=p=>1/(1+p), wrPct=w=>(w*100).toFixed(1)+'%';
+  function drawWR(){
+    const v=wrPayoff(), ok=p=>isFinite(p)&&p>1e-9, W=640,H=320,L=46,R=14,T=14,B=38, PMAX=5;
+    // the plan's own Return / Risk (locked at the desired stop) and the Return / Risk at target
+    const marks=[]; if(ok(v.lock)) marks.push({p:v.lock,tag:tr('locked'),col:'var(--accent)',dy:-10});
+    if(ok(v.now)&&!(ok(v.lock)&&Math.abs(v.now-v.lock)<.005)&&!(ok(v.tgt)&&Math.abs(v.now-v.tgt)<.005)) marks.push({p:v.now,tag:tr('at the stop now'),col:'var(--price)',dy:-10});
+    if(ok(v.tgt)) marks.push({p:v.tgt,tag:tr('at target'),col:'var(--target)',dy:marks.length?20:-10});
+    const x=p=>L+p/PMAX*(W-L-R), y=w=>T+(1-w)*(H-T-B);
+    let curve=''; for(let i=0;i<=100;i++){const p=i/100*PMAX; curve+=(i?'L':'M')+x(p).toFixed(1)+' '+y(wrBE(p)).toFixed(1);}
+    let g='';
+    for(let w=0;w<=100;w+=10) g+=`<line x1="${L}" x2="${W-R}" y1="${y(w/100)}" y2="${y(w/100)}" stroke="var(--line-2)" stroke-width="1"/><text x="${L-6}" y="${y(w/100)+3.5}" text-anchor="end" font-size="10" fill="var(--muted)" font-family="var(--font-mono)">${w}%</text>`;
+    for(let p=0;p<=PMAX;p+=0.5) g+=`<line y1="${T}" y2="${H-B}" x1="${x(p)}" x2="${x(p)}" stroke="var(--line-2)" stroke-width="1"/><text x="${x(p)}" y="${H-B+14}" text-anchor="middle" font-size="10" fill="var(--muted)" font-family="var(--font-mono)">${p}</text>`;
+    const mark=marks.map(k=>{const px=Math.min(k.p,PMAX), py=wrBE(k.p), right=x(px)>W-230, ty=Math.max(T+12,y(py)+k.dy);
+      return `<line x1="${x(px)}" x2="${x(px)}" y1="${y(py)}" y2="${H-B}" stroke="${k.col}" stroke-dasharray="4 3"/><line x1="${L}" x2="${x(px)}" y1="${y(py)}" y2="${y(py)}" stroke="${k.col}" stroke-dasharray="4 3"/><circle cx="${x(px)}" cy="${y(py)}" r="5" fill="${k.col}" stroke="var(--surface)" stroke-width="2"/><text x="${x(px)+(right?-9:9)}" y="${ty}" text-anchor="${right?'end':'start'}" font-size="11" font-weight="700" fill="var(--fg)" font-family="var(--font-mono)" paint-order="stroke" stroke="var(--surface)" stroke-width="3">${k.tag} · ${k.p.toFixed(2)} : 1 · ${wrPct(py)}</text>`;}).join('');
+    const svg=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${tr('Break-even curve of win rate against payoff')}"><path d="${curve}L${x(PMAX)} ${y(1)}L${x(0)} ${y(1)}Z" fill="var(--target)" fill-opacity=".13"/><path d="${curve}L${x(PMAX)} ${y(0)}L${x(0)} ${y(0)}Z" fill="var(--stop)" fill-opacity=".13"/>${g}<path d="${curve}" fill="none" stroke="var(--fg)" stroke-width="2"/><text x="${x(3.4)}" y="${y(.72)}" text-anchor="middle" font-size="12" font-weight="800" fill="var(--target)" letter-spacing=".08em">${tr('PROFITABLE')}</text><text x="${x(.62)}" y="${y(.12)}" text-anchor="middle" font-size="12" font-weight="800" fill="var(--stop)" letter-spacing=".08em">${tr('LOSING')}</text>${mark}<text x="${(L+W-R)/2}" y="${H-6}" text-anchor="middle" font-size="10.5" fill="var(--fg-2)">${tr('Payoff (x : 1)')}</text><text transform="translate(11 ${(T+H-B)/2}) rotate(-90)" text-anchor="middle" font-size="10.5" fill="var(--fg-2)">${tr('Win rate')}</text></svg>`;
+    const WS=[.3,.4,.5,.6,.7], rows=[.5,.75,1,1.5,2,2.5,3,4,5].map(p=>({p,tags:[]}));
+    marks.forEach(k=>{const at=rows.findIndex(r=>Math.abs(r.p-k.p)<.005); if(at>=0) rows[at].tags.push(k.tag); else rows.push({p:k.p,tags:[k.tag]});});
+    rows.sort((a,b)=>a.p-b.p);
+    const cell=v=>`<td class="${v>.005?'pos':v<-.005?'neg':'zero'}">${(v>.005?'+':v<-.005?'−':'')+Math.abs(v).toFixed(2)}</td>`;
+    const tb=rows.map(r=>`<tr class="${r.tags.length?'plan':''}"><td>${+r.p.toFixed(2)} : 1${r.tags.length?' · '+r.tags.join(' + '):''}</td><td>${wrPct(wrBE(r.p))}</td>${WS.map(w=>cell(w*r.p-(1-w))).join('')}</tr>`).join('');
+    const b=t=>`<b>${t}</b>`;
+    const plan=marks.length?`<p class="wrplan">${ok(v.lock)?tr(v.sim?'Simulator, Return / Risk locked once the stop rules have armed: {0} : 1, which breaks even at a win rate of {1}.':'Current plan, Return / Risk locked at the desired stop: {0} : 1, which breaks even at a win rate of {1}.',b(v.lock.toFixed(2)),b(wrPct(wrBE(v.lock))))+' ':''}${ok(v.tgt)?tr('Return / Risk at target: {0} : 1, which breaks even at a win rate of {1}.',b(v.tgt.toFixed(2)),b(wrPct(wrBE(v.tgt))))+' ':''}${tr('Each point treats that return as the average win and the initial stop as the average loss.')}</p>`:'';
+    $('wrBody').innerHTML=plan+svg+`<div class="wrscroll"><table class="wrt"><thead><tr><th rowspan="2">${tr('Payoff')}</th><th rowspan="2">${tr('Break-even win rate')}</th><th class="grp" colspan="${WS.length}">${tr('Expectancy per trade (R) at a win rate of')}</th></tr><tr>${WS.map(w=>`<th>${w*100}%</th>`).join('')}</tr></thead><tbody>${tb}</tbody></table></div>`;
+  }
+  const wrDlg=$('wrDlg');
+  ['wrOpen','wrOpenSim'].forEach(i=>$(i).addEventListener('click',()=>{drawWR(); if(wrDlg.showModal) wrDlg.showModal(); else wrDlg.setAttribute('open','');}));
+  $('wrClose').addEventListener('click',()=>{if(wrDlg.close) wrDlg.close(); else wrDlg.removeAttribute('open');});
+  wrDlg.addEventListener('click',ev=>{if(ev.target===wrDlg&&wrDlg.close) wrDlg.close();});   // a click on the backdrop lands on the dialog itself
+  $('langEn').addEventListener('click',()=>setLang('en'));$('langPt').addEventListener('click',()=>setLang('pt'));
+  rebuild(); i18nStatic(); render(); drawSaved();
+})();
+</script>
